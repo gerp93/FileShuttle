@@ -1,3 +1,4 @@
+import type { SettingsChange, WorkerSettingsView } from './workerSettings';
 import type {
   FileOutcome,
   FolderRole,
@@ -21,8 +22,15 @@ import type {
  * Direction is part of the type name: WorkerToHub / HubToWorker.
  */
 
-/** Bumped when a message changes in a way an older side cannot read. */
-export const PROTOCOL_VERSION = 2;
+/** Bumped when a message changes in a way an older side cannot read. 3 added the worker's settings (report and change requests). */
+export const PROTOCOL_VERSION = 3;
+/**
+ * The oldest worker the hub still talks to. A version 2 worker works as before but reports no settings, so the hub
+ * shows "update this machine" for it and sends it no settings requests.
+ */
+export const MIN_PROTOCOL_VERSION = 2;
+/** The first protocol version that carries settings. */
+export const SETTINGS_PROTOCOL_VERSION = 3;
 
 /** A worker sends a heartbeat this often. */
 export const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -128,8 +136,19 @@ export interface HeartbeatMessage {
   sentAt: string;
 }
 
+/**
+ * The worker's own settings, sent right after hello and again whenever they change (the hub keeps the last copy
+ * and shows when it was reported; the worker's own file is the truth). Protocol 3.
+ */
+export interface SettingsReportMessage {
+  type: 'settingsReport';
+  workerId: string;
+  settings: WorkerSettingsView;
+}
+
 export type WorkerToHub =
   | HelloMessage
+  | SettingsReportMessage
   | ScheduleAckMessage
   | CommandResultMessage
   | RunStartedMessage
@@ -197,13 +216,25 @@ export interface CheckFolderCommand {
   role: FolderRole;
 }
 
+/**
+ * Asks the worker to change one of its own settings. The worker decides what the change does to it and answers
+ * with a SettingsOutcome as the command's payload: a tightening is applied at once, a widening is never applied
+ * on this message alone. Protocol 3.
+ */
+export interface SettingsChangeCommand {
+  type: 'settingsChange';
+  requestId: string;
+  change: SettingsChange;
+}
+
 export type HubCommand =
   | RunNowCommand
   | CancelCommand
   | PreviewCommand
   | UndoCommand
   | ListFolderCommand
-  | CheckFolderCommand;
+  | CheckFolderCommand
+  | SettingsChangeCommand;
 
 /**
  * "I have stored this." Sent after the hub has written a runFinished (id = its runUid) or a
@@ -234,6 +265,7 @@ export const WORKER_TO_HUB_TYPES = [
   'jobFinished',
   'log',
   'heartbeat',
+  'settingsReport',
 ] as const;
 
 export const HUB_TO_WORKER_TYPES = [
@@ -245,4 +277,5 @@ export const HUB_TO_WORKER_TYPES = [
   'undo',
   'listFolder',
   'checkFolder',
+  'settingsChange',
 ] as const;

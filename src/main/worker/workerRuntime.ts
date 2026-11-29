@@ -20,6 +20,7 @@ import { jobFinishedAckId } from '../../shared/workerProtocol';
 import type { Outbox } from './outbox';
 import type { PauseState } from './workerState';
 import type { WorkerLog } from './workerLog';
+import type { SettingsPort } from './settingsPort';
 
 export type { JobSource } from './jobSource';
 
@@ -53,6 +54,8 @@ export interface WorkerRuntimeOptions {
   pause?: () => PauseState;
   /** Remote workers only: the machine's own record of every command, refusal and finished run. */
   log?: WorkerLog;
+  /** Remote workers only: this machine's own settings, reported to the hub and changed only as the worker allows. */
+  settings?: SettingsPort;
 }
 
 /** A short line saying what the hub asked: ids, folder paths and counts only. */
@@ -70,6 +73,8 @@ export function describeCommand(command: HubCommand): string {
       return `list folder ${command.folder ?? '(starting points)'}`;
     case 'checkFolder':
       return `check ${command.role} folder ${command.folder}`;
+    case 'settingsChange':
+      return `settings change requested: ${JSON.stringify(command.change)}`;
   }
 }
 
@@ -92,6 +97,8 @@ export class WorkerRuntime implements JobSource {
   private scheduleVersion = 0;
   private everApplied = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  /** The settings version the hub was last told about (-1 = not yet on this connection). */
+  private reportedSettingsVersion = -1;
 
   constructor(private opts: WorkerRuntimeOptions) {
     this.executor = new RunExecutor({
@@ -158,11 +165,32 @@ export class WorkerRuntime implements JobSource {
       protocolVersion: PROTOCOL_VERSION,
       scheduleVersion: this.scheduleVersion,
     });
+    this.reportedSettingsVersion = -1;
+    this.reportSettings();
     for (const pending of this.opts.outbox?.pending() ?? []) this.send(pending);
     if (this.opts.heartbeat && !this.heartbeatTimer) {
-      this.heartbeatTimer = setInterval(() => this.send(this.heartbeatMessage()), HEARTBEAT_INTERVAL_MS);
+      this.heartbeatTimer = setInterval(() => {
+        this.send(this.heartbeatMessage());
+        // Someone may have changed the settings on the machine itself (the command line, the tray): tell the hub.
+        this.reportSettings(false);
+      }, HEARTBEAT_INTERVAL_MS);
       this.heartbeatTimer.unref?.();
     }
+  }
+
+  /** Tells the hub this machine's settings (always right after hello and after a change; at a heartbeat only when they changed). */
+  private reportSettings(force = true): void {
+    const port = this.opts.settings;
+    if (!port) return;
+    let settings;
+    try {
+      settings = port.view();
+    } catch {
+      return;
+    }
+    if (!force && settings.version === this.reportedSettingsVersion) return;
+    this.reportedSettingsVersion = settings.version;
+    this.send({ type: 'settingsReport', workerId: this.opts.workerId, settings });
   }
 
   shutdown(): void {
@@ -289,6 +317,13 @@ export class WorkerRuntime implements JobSource {
       case 'checkFolder': {
         const refused = await this.opts.allowedFolders?.checkOrRefuse(command.folder);
         return refused ?? checkFolder(command.folder, command.role);
+      }
+      case 'settingsChange': {
+        const port = this.opts.settings;
+        if (!port) throw new Error('This worker keeps no settings of its own that the hub can change.');
+        const outcome = port.apply(command.change);
+        this.reportSettings();
+        return outcome;
       }
     }
   }

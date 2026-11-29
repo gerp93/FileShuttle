@@ -2,7 +2,8 @@ import type { Database } from '../database/sqlite';
 import * as repo from '../database/repository';
 import type { Hub } from '../hub/hub';
 import { createPairingCode } from '../hub/pairing';
-import { getWorker, listQueuedRuns, listWorkers, revokeWorker, workerLoad } from '../database/workers';
+import { getWorker, getWorkerSettings, listQueuedRuns, listWorkers, revokeWorker, workerLoad } from '../database/workers';
+import type { SettingsOutcome } from '../../shared/workerSettings';
 import { versionNotice } from '../../shared/versionNotice';
 import { inputToConfig } from '../services/previewService';
 import { hubSettings, runSettings } from '../settings/appSettings';
@@ -197,7 +198,11 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       const queued = listQueuedRuns(db());
       return listWorkers(db()).map((worker) => {
         const load = workerLoad(db(), worker.id);
+        const reported = worker.kind === 'remote' ? getWorkerSettings(db(), worker.id) : null;
         return {
+          settings: reported?.settings ?? null,
+          settingsReportedAt: reported?.reportedAt ?? null,
+          protocolVersion: worker.protocolVersion,
           id: worker.id,
           name: worker.name,
           kind: worker.kind,
@@ -212,6 +217,11 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
         };
       });
     },
+
+    // Asks a machine to change one of its own settings. The machine decides: it applies a tightening (a folder
+    // removed or made read-only, deletes switched off, a pause) and refuses a widening, and answers either way.
+    'workers:changeSettings': (workerId: string, change: unknown): Promise<SettingsOutcome> =>
+      deps.hub.changeWorkerSettings(String(workerId), change),
 
     // A one-time code to pair a machine. Only its hash is kept.
     'workers:createPairCode': (): PairCodeInfo => createPairingCode(db()),

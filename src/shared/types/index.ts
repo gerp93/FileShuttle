@@ -293,6 +293,12 @@ export interface WorkerInfo {
   jobCount: number;
   /** Runs queued for this machine while it is offline. */
   queuedRunCount: number;
+  /** The settings the machine last reported (its own file is the truth); null until it reports, or for an older machine. */
+  settings: import('../workerSettings').WorkerSettingsView | null;
+  /** When it reported them (ISO). */
+  settingsReportedAt: string | null;
+  /** The protocol version the machine last connected with (null if it never has). Below 3 it reports no settings. */
+  protocolVersion: number | null;
 }
 
 /** A one-time code for pairing a machine. Shown once. */

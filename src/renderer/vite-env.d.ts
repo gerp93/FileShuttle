@@ -31,6 +31,7 @@ import type {
   UpdateJobInput,
   UpdateMappingInput,
 } from '../shared/types';
+import type { SettingsChange, SettingsOutcome } from '../shared/workerSettings';
 
 interface FileShuttleAPI {
   mappings: {
@@ -110,6 +111,7 @@ interface FileShuttleAPI {
   workers: {
     list: () => Promise<WorkerInfo[]>;
     createPairCode: () => Promise<PairCodeInfo>;
+    changeSettings: (workerId: string, change: SettingsChange) => Promise<SettingsOutcome>;
     remove: (workerId: string) => Promise<boolean>;
   };
   /** Connect this computer to a hub on another computer, so it runs the hub's jobs (Settings, desktop only). */

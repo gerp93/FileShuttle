@@ -28,10 +28,13 @@ import {
   queueRun,
   recordWorkerHello,
   removeQueuedRun,
+  saveWorkerSettings,
   setScheduleAcked,
   touchWorker,
 } from '../database/workers';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
+import { parseSettingsChange, parseSettingsOutcome, parseSettingsView, type SettingsOutcome } from '../../shared/workerSettings';
+import { SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
 
 /** The transport as the hub sees one worker: send to it, and be handed what it sends. */
 export interface HubEndpoint {
@@ -57,6 +60,8 @@ interface WorkerLink {
   lastSentVersion: number | null;
   /** When anything last arrived from this worker (milliseconds). Presence is judged from it. */
   lastHeard: number;
+  /** The protocol version the worker said it speaks (0 until it says hello). */
+  protocolVersion: number;
 }
 
 interface Pending {
@@ -97,7 +102,7 @@ export class Hub {
   attachWorker(workerId: string, endpoint: HubEndpoint): void {
     const earlier = this.links.get(workerId);
     if (earlier) this.dropLink(workerId, earlier, 'This machine connected again from somewhere else.', true);
-    const link: WorkerLink = { endpoint, introduced: false, lastSentVersion: null, lastHeard: this.now() };
+    const link: WorkerLink = { endpoint, introduced: false, lastSentVersion: null, lastHeard: this.now(), protocolVersion: 0 };
     this.links.set(workerId, link);
     endpoint.onMessage((message) => {
       // A connection that has been replaced or dropped no longer speaks for the worker.
@@ -239,6 +244,7 @@ export class Hub {
       case 'hello':
         recordWorkerHello(this.db, workerId, message, now);
         link.introduced = true;
+        link.protocolVersion = message.protocolVersion;
         // A worker that connects is always sent the current schedule, whatever it says it has.
         this.sendSchedule(workerId, link);
         this.flushQueuedRuns(workerId);
@@ -280,6 +286,13 @@ export class Hub {
       case 'heartbeat':
         touchWorker(this.db, workerId, now);
         return;
+      case 'settingsReport': {
+        // What a worker says about its own settings is checked before it is kept; an odd report leaves the last one in place.
+        const settings = parseSettingsView(message.settings);
+        if (settings && link.protocolVersion >= SETTINGS_PROTOCOL_VERSION) saveWorkerSettings(this.db, workerId, settings, now);
+        else console.warn(`[worker ${workerId}] ignored a settings report it could not read`);
+        return;
+      }
     }
   }
 
@@ -529,6 +542,30 @@ export class Hub {
       }),
       { untimed: true }
     );
+  }
+
+  /**
+   * Asks a machine to change one of its own settings. The machine decides (see classifyChange): a tightening is
+   * applied at once, a widening is not applied from here. Its answer, and the settings it reports with it, are kept
+   * and returned. The change is checked here too, so a malformed request never reaches the machine.
+   */
+  async changeWorkerSettings(workerId: string, changeInput: unknown): Promise<SettingsOutcome> {
+    const worker = getWorker(this.db, workerId);
+    if (!worker || worker.removedAt) throw new Error('There is no such machine.');
+    if (worker.kind !== 'remote') {
+      throw new Error('This machine runs inside the hub. What it may touch is set by its service (see the server settings), not here.');
+    }
+    const change = parseSettingsChange(changeInput);
+    if (!change) throw new Error('That is not a change this page can ask for.');
+    const link = this.links.get(workerId);
+    if (link?.introduced && link.protocolVersion < SETTINGS_PROTOCOL_VERSION) {
+      throw new Error(`"${worker.name}" is running an older File Shuttle that keeps no settings the hub can change. Update it first.`);
+    }
+    const payload = await this.command<unknown>(workerId, (requestId) => ({ type: 'settingsChange', requestId, change }));
+    const outcome = parseSettingsOutcome(payload);
+    if (!outcome) throw new Error(`"${worker.name}" answered with something the hub could not read.`);
+    saveWorkerSettings(this.db, workerId, outcome.settings, new Date().toISOString());
+    return outcome;
   }
 
   listFolder(folder: string | null | undefined, workerId?: string): Promise<unknown> {

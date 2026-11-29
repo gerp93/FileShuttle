@@ -5,14 +5,18 @@ import { queryAll } from '../database/dbHelpers';
 import * as repo from '../database/repository';
 import { initDatabase } from '../database/schema';
 import type { Database } from '../database/sqlite';
-import { getWorker, listQueuedRuns, listWorkers } from '../database/workers';
+import { getLocalWorkerId, getWorker, getWorkerSettings, listQueuedRuns, listWorkers } from '../database/workers';
+import type { WorkerInfo } from '../../shared/types';
+import { createPauseReader, loadWorkerConfig, readPause, saveAllowedFolders, setPause } from '../worker/workerConfig';
+import { WorkerLog } from '../worker/workerLog';
+import { createSettingsPort, readView } from '../worker/settingsPort';
 import { listTree, makeTempDir, removeDir, writeFile } from '../engine/testUtils';
 import type { WebSocketConnection } from '../net/webSocket';
 import { createHandlers } from '../api/handlers';
 import { AllowedFolders } from '../worker/allowedFolders';
 import { Outbox } from '../worker/outbox';
 import { WorkerRuntime } from '../worker/workerRuntime';
-import { PROTOCOL_VERSION, HubToWorker, WorkerToHub, RunFinishedMessage } from '../../shared/workerProtocol';
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, HubToWorker, WorkerToHub, RunFinishedMessage } from '../../shared/workerProtocol';
 import { runSettings } from '../settings/appSettings';
 import { Hub } from './hub';
 import { createPairingCode } from './pairing';
@@ -225,9 +229,11 @@ describe('the hello', () => {
     expect(conn.closedWith?.reason).toContain(`protocol ${PROTOCOL_VERSION + 1}`);
     expect(conn.closedWith?.reason).toContain(`speaks ${PROTOCOL_VERSION}`);
     expect(conn.closedWith?.reason).not.toContain(token);
-    const old = connectScripted(workerId, token, { protocolVersion: PROTOCOL_VERSION - 1 });
+    // The version just before settings existed (2) still connects; anything older does not.
+    const old = connectScripted(workerId, token, { protocolVersion: MIN_PROTOCOL_VERSION - 1 });
     expect(old.closedWith?.code).toBe(CLOSE_PROTOCOL);
     expect(old.closedWith?.reason).toContain('Update the worker');
+    expect(old.closedWith?.reason).toContain(`also accepts ${MIN_PROTOCOL_VERSION}`);
   });
 
   it('lets a second connection replace the first', async () => {
@@ -515,5 +521,143 @@ describe('machines and jobs', () => {
     const handlers = createHandlers({ getDb: () => db, hub, reloadJobs: () => undefined, getVersion: () => '1' });
     const local = listWorkers(db).find((w) => w.kind === 'local')!;
     expect(() => handlers['workers:remove'](local.id)).toThrow(/cannot be removed/);
+  });
+});
+
+
+// ---------------------------------------------------------------- the worker's own settings
+
+describe('settings over the wire (protocol 3)', () => {
+  let dataDir: string;
+  beforeEach(() => {
+    dataDir = path.join(root, 'worker-data');
+    fs.mkdirSync(dataDir, { recursive: true });
+  });
+  const handlers = () => createHandlers({ getDb: () => db, hub, reloadJobs: () => undefined, getVersion: () => '1.2.3' });
+
+  /** A real worker with a real settings file. */
+  function connectWithSettings(workerId: string, token: string, folders: Parameters<typeof saveAllowedFolders>[1]) {
+    saveAllowedFolders(dataDir, folders);
+    const allowed = new AllowedFolders(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dataDir }).allowedFolders);
+    const log = new WorkerLog(dataDir);
+    return connectRuntime(workerId, token, {
+      allowedFolders: allowed,
+      pause: createPauseReader(dataDir),
+      log,
+      settings: createSettingsPort({ dataDir, log, allowedFolders: allowed }),
+    });
+  }
+
+  it('the worker reports its settings after hello and the hub keeps and shows them with the time', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const a = path.join(root, 'a');
+    const { runtime } = connectWithSettings(workerId, token, [{ path: a, mode: 'read-write', deletes: false }]);
+    await settle();
+    const machine = (handlers()['workers:list']() as WorkerInfo[]).find((w) => w.id === workerId)!;
+    expect(machine.settings).toMatchObject({ version: 1, pause: { paused: false }, allowedFolders: [{ path: a, mode: 'read-write', deletes: false }] });
+    expect(machine.settingsReportedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(machine.protocolVersion).toBe(PROTOCOL_VERSION);
+    runtime.shutdown();
+  });
+
+  it('a tightening is applied at once on the worker, enforced from the next file, logged, and reported back', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const src = path.join(root, 'in');
+    const dst = path.join(root, 'out');
+    writeFile(path.join(src, 'a.txt'), 'A');
+    const { jobId } = addJob(workerId, 'move it', src, dst);
+    const { runtime } = connectWithSettings(workerId, token, [
+      { path: src, mode: 'read-write', deletes: true },
+      { path: dst, mode: 'read-write', deletes: false },
+    ]);
+    await settle();
+    // Deletes off on the source: a move takes files out of it, so the job is now refused.
+    const outcome = await hub.changeWorkerSettings(workerId, { kind: 'setFolder', path: src, mode: 'read-write', deletes: false });
+    expect(outcome).toMatchObject({ outcome: 'applied' });
+    expect(outcome.settings.version).toBe(2);
+    await hub.runJob(jobId, 'manual');
+    expect(listTree(src)).toEqual(['a.txt']);
+    expect(repo.listRuns(db, { jobId })[0].errorMessage).toMatch(/deleting files .* is switched off/);
+    // The hub's copy follows, and so does the worker's own file and log.
+    expect(getWorkerSettings(db, workerId)!.settings.allowedFolders.find((f) => f.path === src)).toMatchObject({ deletes: false });
+    expect(readView(dataDir).version).toBe(2);
+    expect(new WorkerLog(dataDir).recent(50).join('\n')).toMatch(/hub asked to change .* applied/);
+    runtime.shutdown();
+  });
+
+  it('a widening is refused by the worker, whatever the hub says, and nothing changes', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const a = path.join(root, 'a');
+    const { runtime } = connectWithSettings(workerId, token, [{ path: a, mode: 'read', deletes: false }]);
+    await settle();
+    const before = fs.readFileSync(path.join(dataDir, 'worker.json'), 'utf8');
+    for (const change of [
+      { kind: 'setFolder', path: a, mode: 'read-write', deletes: false },
+      { kind: 'setFolder', path: a, mode: 'read-write', deletes: true },
+      { kind: 'setFolder', path: path.join(root, 'new'), mode: 'read', deletes: false },
+    ]) {
+      const outcome = await hub.changeWorkerSettings(workerId, change);
+      expect(outcome.outcome, JSON.stringify(change)).toBe('refused');
+      expect(outcome.message).toMatch(/more access/);
+    }
+    expect(fs.readFileSync(path.join(dataDir, 'worker.json'), 'utf8')).toBe(before);
+    expect(new WorkerLog(dataDir).recent(50).join('\n')).toMatch(/refused.*widens access/);
+    runtime.shutdown();
+  });
+
+  it('pausing from the hub stops the worker; the hub can resume its own pause but not one set on the machine', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const src = path.join(root, 'in');
+    writeFile(path.join(src, 'a.txt'), 'A');
+    const { jobId } = addJob(workerId, 'job', src, path.join(root, 'out'));
+    const { runtime } = connectWithSettings(workerId, token, [{ path: root, mode: 'read-write', deletes: true }]);
+    await settle();
+    expect((await hub.changeWorkerSettings(workerId, { kind: 'pause', on: true })).settings.pause).toMatchObject({ paused: true, by: 'hub' });
+    await expect(hub.runJob(jobId, 'manual')).rejects.toThrow(/paused/);
+    expect(listTree(src)).toEqual(['a.txt']);
+    expect((await hub.changeWorkerSettings(workerId, { kind: 'pause', on: false })).outcome).toBe('applied');
+    // A pause set on the machine itself is not the hub's to lift.
+    setPause(dataDir, true, 'machine');
+    const refused = await hub.changeWorkerSettings(workerId, { kind: 'pause', on: false });
+    expect(refused.outcome).toBe('refused');
+    expect(readPause(dataDir)).toMatchObject({ paused: true, by: 'machine' });
+    runtime.shutdown();
+  });
+
+  it('asking for what is already so changes nothing and does not raise the version', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const a = path.join(root, 'a');
+    const { runtime } = connectWithSettings(workerId, token, [{ path: a, mode: 'read', deletes: false }]);
+    await settle();
+    const outcome = await hub.changeWorkerSettings(workerId, { kind: 'setFolder', path: a, mode: 'read', deletes: false });
+    expect(outcome.outcome).toBe('unchanged');
+    expect(outcome.settings.version).toBe(1);
+    runtime.shutdown();
+  });
+
+  it('an older worker (protocol 2) still connects, reports nothing, and is told to update when asked for settings', async () => {
+    const { workerId, token } = pairMachine('Old PC');
+    const conn = connectScripted(workerId, token, { protocolVersion: MIN_PROTOCOL_VERSION });
+    await settle();
+    expect(conn.closedWith).toBeNull();
+    expect(hub.isOnline(workerId)).toBe(true);
+    conn.say({ type: 'settingsReport', workerId, settings: { version: 1, name: 'x', pause: { paused: false, by: null, since: null }, allowedFolders: [] } });
+    expect(getWorkerSettings(db, workerId)).toBeNull();
+    const machine = (handlers()['workers:list']() as WorkerInfo[]).find((w) => w.id === workerId)!;
+    expect(machine).toMatchObject({ settings: null, protocolVersion: MIN_PROTOCOL_VERSION });
+    await expect(hub.changeWorkerSettings(workerId, { kind: 'pause', on: true })).rejects.toThrow(/older File Shuttle/);
+    expect(conn.sent.some((m) => JSON.parse(m).type === 'settingsChange')).toBe(false);
+  });
+
+  it('malformed requests and reports never get through', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const conn = connectScripted(workerId, token);
+    await settle();
+    await expect(hub.changeWorkerSettings(workerId, { kind: 'rename', name: 'x' })).rejects.toThrow(/not a change/);
+    await expect(hub.changeWorkerSettings(workerId, { kind: 'setFolder', path: '/a', mode: 'full', deletes: true })).rejects.toThrow(/not a change/);
+    await expect(hub.changeWorkerSettings('no-such-machine', { kind: 'pause', on: true })).rejects.toThrow(/no such machine/);
+    await expect(hub.changeWorkerSettings(getLocalWorkerId(db), { kind: 'pause', on: true })).rejects.toThrow(/inside the hub/);
+    conn.say({ type: 'settingsReport', workerId, settings: { version: 'x' } });
+    expect(getWorkerSettings(db, workerId)).toBeNull();
   });
 });
