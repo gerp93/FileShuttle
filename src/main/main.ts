@@ -31,7 +31,10 @@ import { runSettings } from './settings/appSettings';
 import { getLocalWorkerId } from './database/workers';
 import { HubLink } from './worker/hubLink';
 import { hubAddress, staysInWindow, trayStatus, unreachablePage } from './hubWindow';
-import { readPause, setPause } from './worker/workerConfig';
+import { readPause, saveAllowedFolders, setPause } from './worker/workerConfig';
+import { isHeadless, parsePairArgs, type PairArgs } from './pairArgs';
+import { pairWindowHtml } from './pairWindow';
+import * as os from 'os';
 import { HubLinkState, RemoteSettingsInput, RunResult, UpdateCheckResult } from '../shared/types';
 
 pinUserDataPath();
@@ -63,6 +66,8 @@ let forceLocalUi = process.argv.includes('--local-ui');
 /** The hub address the current window shows, or null when it shows the local screens. */
 let windowHubUrl: string | null = null;
 const hubLinkDir = (): string => path.join(getUserDataDir(), 'hub-link');
+/** The installer's choice not to install the File Shuttle app: the worker and its tray icon run, and no window is ever made. */
+const headlessNow = (): boolean => isHeadless(getUserDataDir());
 // Guards against a real race: if a second launch attempt's 'second-instance'
 // event lands while this process is still awaiting initDatabase() (loading
 // the database takes a moment), showWindow() would see mainWindow
@@ -220,7 +225,18 @@ function guardHubWindow(win: BrowserWindow, hubUrl: string): void {
   win.setTitle('File Shuttle');
 }
 
+/** Opens the hub in the normal browser, or the pairing window when this computer has no hub yet. */
+function openHubOrPair(): void {
+  const url = hubLink?.state().hubUrl;
+  if (url) void shell.openExternal(url);
+  else showPairWindow();
+}
+
 function showWindow(): void {
+  if (headlessNow()) {
+    openHubOrPair();
+    return;
+  }
   if (!mainWindow) {
     createWindow(false);
     return;
@@ -336,6 +352,56 @@ function announceDatabaseRecovery(): void {
   });
 }
 
+/** What the installer asked for with --pair: allow the first folders, pair, start at login. A pairing that already works is never touched. */
+async function pairFromInstaller(args: PairArgs): Promise<void> {
+  if (!hubLink) return;
+  if (hubLink.isPaired()) {
+    showTrayNotification('FileShuttle', 'This computer is already paired with a hub, so the installer left that pairing as it was.');
+    return;
+  }
+  try {
+    if (args.folders.length > 0) saveAllowedFolders(hubLinkDir(), args.folders);
+    await hubLink.connect({ hubUrl: args.hubUrl, code: args.code, name: args.name });
+    showTrayNotification('FileShuttle is paired', 'This computer now works for the hub. Open the hub page and add a passkey for this computer to approve changes.');
+    const url = hubLink.state().hubUrl;
+    if (url) void shell.openExternal(url);
+  } catch (err) {
+    dialog.showErrorBox(
+      'FileShuttle: pairing did not work',
+      (err instanceof Error ? err.message : String(err)) +
+        '\n\nThe pairing code lasts 10 minutes and works once. Make a new one on the hub and use the tray icon: Pair with a hub...'
+    );
+  }
+}
+
+let pairWindow: BrowserWindow | null = null;
+
+/** The tray's "Pair with a hub...": a small form in a sandboxed window of its own. */
+function showPairWindow(): void {
+  if (pairWindow) {
+    pairWindow.focus();
+    return;
+  }
+  const state = hubLink?.state();
+  pairWindow = new BrowserWindow({
+    width: 460,
+    height: 440,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    autoHideMenuBar: true,
+    title: 'Pair with a hub',
+    icon: path.join(__dirname, '../../../assets/icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'pairPreload.js'), nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  pairWindow.setMenu(null);
+  const html = pairWindowHtml({ hubUrl: state?.hubUrl ?? '', name: state?.name ?? os.hostname(), replacing: state?.paired ? (state.hubUrl ?? 'a hub') : null });
+  void pairWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  pairWindow.on('closed', () => {
+    pairWindow = null;
+  });
+}
+
 /** Shows what a waiting request would change, in this app's own words, and lets the person at this computer approve or drop it. */
 async function askApproval(p: { id: string; describe: string; code: string }): Promise<void> {
   const result = await dialog.showMessageBox({
@@ -361,10 +427,11 @@ ${p.describe}`,
 function buildTrayMenu(): Electron.Menu {
   const state = hubLink?.state() ?? { paired: false, online: false, name: null, hubUrl: null };
   const pause = state.paired ? readPause(hubLinkDir()) : { paused: false, by: null, since: null };
+  const headless = headlessNow();
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: trayStatus(state, pause), enabled: false },
     { type: 'separator' },
-    { label: 'Open FileShuttle', click: () => showWindow() },
+    ...(headless ? [] : [{ label: 'Open FileShuttle', click: () => showWindow() }]),
   ];
   if (state.paired && state.hubUrl) {
     const url = state.hubUrl;
@@ -387,7 +454,7 @@ function buildTrayMenu(): Electron.Menu {
         })),
       });
     }
-    if (windowHubUrl) {
+    if (windowHubUrl && !headless) {
       items.push({
         label: 'Open the old local screens (until restart)',
         click: () => {
@@ -401,6 +468,8 @@ function buildTrayMenu(): Electron.Menu {
   }
   items.push(
     { type: 'separator' },
+    { label: 'Pair with a hub...', click: () => showPairWindow() },
+    { label: 'Open the log', click: () => void shell.openPath(path.join(hubLinkDir(), 'worker.log')) },
     {
       label: 'Quit',
       click: () => {
@@ -627,6 +696,26 @@ function registerIPCHandlers(): void {
 
   ipcMain.handle('updates:check', () => checkForUpdatesNow());
 
+  // The tray's pairing window. Only that window may ask: it is the one thing in this app a hub's page cannot reach.
+  const fromPairWindow = (event: Electron.IpcMainInvokeEvent): boolean => !!pairWindow && event.sender === pairWindow.webContents;
+  ipcMain.handle('pairWindow:cancel', (event) => {
+    if (fromPairWindow(event)) pairWindow?.close();
+  });
+  ipcMain.handle('pairWindow:connect', async (event, input: { hubUrl: string; code: string; name?: string }) => {
+    if (!fromPairWindow(event)) return { ok: false, error: 'Not allowed.' };
+    try {
+      await hubLink!.pairAgain({ hubUrl: String(input?.hubUrl ?? ''), code: String(input?.code ?? ''), name: input?.name ? String(input.name) : undefined });
+      // From here this computer works for the hub: its own jobs stop (nothing is deleted).
+      workerSystem?.stop();
+      workerSystem = null;
+      showTrayNotification('FileShuttle is paired', 'This computer now works for the hub.');
+      setTimeout(() => pairWindow?.close(), 1200);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   // Connect to a hub (desktop only: a phone session must never be able to pair this computer or send its jobs anywhere).
   ipcMain.handle('hubLink:getState', (): HubLinkState => hubLink!.state());
   ipcMain.handle('hubLink:connect', async (_, input: { hubUrl: string; code: string; name?: string }) => {
@@ -706,7 +795,8 @@ app.whenReady().then(async () => {
   // slow work below, so a stalled startup shows *something* instead of
   // nothing at all.
   logStartupStep('main: past configuredDbPath check, creating window');
-  createWindow(startHidden);
+  if (headlessNow()) logStartupStep('main: headless install, no window');
+  else createWindow(startHidden);
   logStartupStep('main: window created');
 
   const logStep = logStartupStep;
@@ -735,6 +825,15 @@ app.whenReady().then(async () => {
     // The local worker says hello and is sent its schedule; applying the first one starts the
     // scheduler and the watchers and catches up on anything that fired while the app wasn't running.
     // Paired with a hub: work for it. Otherwise (or if its token is missing) this computer runs its own jobs.
+    // The installer starts the worker with the user's sign-in to Windows.
+    if (process.argv.includes('--start-at-login')) setStartupEnabled(true);
+    // Started by the installer with --pair: pair now (before the worker starts), unless this computer already is.
+    const pairRequest = parsePairArgs(process.argv);
+    if (pairRequest.kind === 'error') {
+      dialog.showErrorBox('FileShuttle: the installer could not pair', pairRequest.message + '\n\nPair later from the tray icon: Pair with a hub...');
+    } else if (pairRequest.kind === 'ok') {
+      await pairFromInstaller(pairRequest.args);
+    }
     const working = hubLink!.isPaired() && (await hubLink!.start());
     if (!working) startLocalWorker();
     setupAutoUpdater();
@@ -747,7 +846,7 @@ app.whenReady().then(async () => {
     });
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
+      if (!headlessNow() && BrowserWindow.getAllWindows().length === 0) {
         createWindow(false);
       } else {
         showWindow();

@@ -76,7 +76,9 @@
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "runAfterFinish": false,
+      "allowToChangeInstallationDirectory": true,
+      "runAfterFinish": false
     },
     "mac": {
       "target": [
