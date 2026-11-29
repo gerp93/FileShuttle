@@ -6,7 +6,8 @@ import { flushDatabase, initDatabase } from '../main/database/schema';
 import { setStartupLogQuiet } from '../main/startupLog';
 import { setRemotePassword } from '../main/remote/remoteSettings';
 import { createPairingCode } from '../main/hub/pairing';
-import { loadWorkerConfig, WorkerConfigError } from '../main/worker/workerConfig';
+import { loadWorkerConfig, setPause, WorkerConfigError } from '../main/worker/workerConfig';
+import { WorkerLog } from '../main/worker/workerLog';
 import { HubUrlError } from '../main/worker/hubClient';
 import { pairWorker, startWorker } from './workerMode';
 
@@ -19,6 +20,11 @@ Usage: fileshuttle-server <command>
   worker         run this machine as a worker for a hub it was paired with
   worker pair --hub <address> --code <code> [--name <name>]
                  pair this machine with a hub (the code is made in the hub's Settings > Machines, or with pair-code)
+  worker pause   stop this worker running anything (schedules, watched folders, Run now, undo) until it is resumed
+  worker resume  lift a pause set on this machine
+  worker status  this worker's pairing, pause switch, settings version and allowed folders (what each allows)
+  worker log [-n 40]
+                 the last lines of this worker's own log (commands, changes, refusals, finished runs)
   pair-code      make a one-time code (valid 10 minutes) for pairing a worker; run it on the hub
   set-password   set the password for the web UI (typed twice, or one line on stdin)
   --version      print the version
@@ -179,6 +185,57 @@ async function workerPairCommand(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `worker pause` / `worker resume`: flips the switch in worker.json; a running worker sees it before its next run. */
+function workerPauseCommand(on: boolean): number {
+  const config = loadWorkerConfig();
+  const result = setPause(config.dataDir, on, 'machine');
+  if (result.refused) {
+    console.error(result.refused);
+    return 1;
+  }
+  if (!result.changed) console.log(on ? 'Already paused.' : 'Not paused.');
+  else console.log(on ? 'Paused: this machine runs nothing until you run "fileshuttle-server worker resume".' : 'Resumed.');
+  return 0;
+}
+
+/** `worker status`: what this worker will and will not do. */
+function workerStatusCommand(): number {
+  const config = loadWorkerConfig();
+  const paired = config.hubUrl && config.workerId;
+  console.log(paired ? `Paired as "${config.name}" with ${config.hubUrl}` : 'Not paired with a hub.');
+  console.log(
+    config.pause.paused
+      ? `PAUSED by the ${config.pause.by}${config.pause.since ? ` since ${config.pause.since}` : ''}: it runs nothing.`
+      : 'Running (not paused).'
+  );
+  console.log(`Settings version: ${config.settingsVersion}`);
+  if (config.allowedFolders.length === 0) console.log('Allowed folders: none, so it refuses every folder.');
+  else {
+    console.log('Allowed folders:');
+    for (const f of config.allowedFolders) {
+      console.log(`  ${f.path}  [${f.mode === 'read' ? 'read only' : f.deletes ? 'read-write, deletes allowed' : 'read-write, deletes off'}]`);
+    }
+  }
+  return 0;
+}
+
+/** `worker log [-n N]`: prints the newest lines of the worker's own log. */
+function workerLogCommand(args: string[]): number {
+  let count = 40;
+  if (args.length > 0) {
+    const n = args[0] === '-n' ? Number(args[1]) : NaN;
+    if (args.length !== 2 || !Number.isInteger(n) || n < 1 || n > 1000) {
+      console.error('Usage: fileshuttle-server worker log [-n <1-1000>]');
+      return 2;
+    }
+    count = n;
+  }
+  const lines = new WorkerLog(loadWorkerConfig().dataDir).recent(count);
+  if (lines.length === 0) console.log('The log is empty.');
+  else console.log(lines.join('\n'));
+  return 0;
+}
+
 function waitForSignal(stop: () => Promise<void>): Promise<void> {
   return new Promise((resolve) => {
     let stopping = false;
@@ -221,6 +278,10 @@ export async function runCli(args: string[]): Promise<number> {
       }
       case 'worker': {
         if (args[1] === 'pair') return await workerPairCommand(args.slice(2));
+        if (args[1] === 'pause' && args.length === 2) return workerPauseCommand(true);
+        if (args[1] === 'resume' && args.length === 2) return workerPauseCommand(false);
+        if (args[1] === 'status' && args.length === 2) return workerStatusCommand();
+        if (args[1] === 'log') return workerLogCommand(args.slice(2));
         if (args.length > 1) {
           console.error(USAGE);
           return 2;

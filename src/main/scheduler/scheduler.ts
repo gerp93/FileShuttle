@@ -3,6 +3,7 @@ import { isJobOverdue } from '../../shared/schedule';
 import { JobRecord } from '../../shared/types';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
 import type { JobSource } from '../worker/jobSource';
+import { WorkerPausedError } from '../worker/workerState';
 
 type ScheduledRunCallback = (jobId: number, result: import('../../shared/types').RunResult) => void;
 
@@ -93,6 +94,8 @@ export class SchedulerService {
           console.warn(`Skipping scheduled run for job_id=${jobId}: still running from an earlier trigger`);
           return;
         }
+        // A paused machine skips the tick. Nothing is queued: after it is resumed the next tick runs as usual.
+        if (err instanceof WorkerPausedError) return;
         console.error(`Scheduled run failed for job_id=${jobId}`, err);
       }
     })();

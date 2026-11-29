@@ -4,6 +4,8 @@ import * as path from 'path';
 import { isSameFolder } from '../../shared/pathSafety';
 import type { ScheduleSnapshot } from '../../shared/workerProtocol';
 import { legacyFolderEntry, parseFolderEntry, sameFolderEntries, type AllowedFolderEntry } from './folderEntry';
+import { NOT_PAUSED, type PauseBy, type PauseState } from './workerState';
+import { WorkerLog } from './workerLog';
 import type { ScheduleStore } from './workerRuntime';
 
 export class WorkerConfigError extends Error {}
@@ -19,6 +21,8 @@ export interface WorkerConfigFile {
   name?: string;
   settingsVersion?: number;
   allowedFolders?: AllowedFolderEntry[];
+  /** Present only while paused. */
+  paused?: { by: PauseBy; since: string };
 }
 
 export interface WorkerConfig {
@@ -29,6 +33,8 @@ export interface WorkerConfig {
   /** Version of the settings in `worker.json` (0 when the file has none yet). */
   settingsVersion: number;
   allowedFolders: AllowedFolderEntry[];
+  /** The pause switch (not paused when the file says nothing). */
+  pause: PauseState;
 }
 
 export const CONFIG_FILE = 'worker.json';
@@ -70,7 +76,82 @@ function readFile(dataDir: string): WorkerConfigFile {
     // A plain path (the older form) keeps full rights; an object says what it allows, and says less when it leaves things out.
     out.allowedFolders = o.allowedFolders.map(parseFolderEntry).filter((f): f is AllowedFolderEntry => f !== null);
   }
+  const p = o.paused;
+  if (typeof p === 'object' && p !== null && !Array.isArray(p)) {
+    const by = (p as Record<string, unknown>).by;
+    const since = (p as Record<string, unknown>).since;
+    // An unreadable pause still pauses: the safe reading of a damaged switch is "stopped".
+    out.paused = { by: by === 'hub' ? 'hub' : 'machine', since: typeof since === 'string' ? since : '' };
+  } else if (p === true) {
+    out.paused = { by: 'machine', since: '' };
+  }
   return out;
+}
+
+function pauseOf(file: WorkerConfigFile): PauseState {
+  return file.paused ? { paused: true, by: file.paused.by, since: file.paused.since || null } : NOT_PAUSED;
+}
+
+/** The pause switch as `worker.json` has it now. A missing file is not paused. */
+export function readPause(dataDir: string): PauseState {
+  return pauseOf(readFile(dataDir));
+}
+
+/**
+ * Reads the pause switch again only when `worker.json` changed (its modification time or size), so a running worker
+ * can check it before every run, and the person at the machine can flip it from a command or a tray icon without
+ * any message passing between them. An unreadable file reads as paused.
+ */
+export function createPauseReader(dataDir: string): () => PauseState {
+  const file = path.join(dataDir, CONFIG_FILE);
+  let stamp = '';
+  let cached: PauseState = NOT_PAUSED;
+  return () => {
+    let key = 'none';
+    try {
+      const st = fs.statSync(file);
+      key = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return NOT_PAUSED;
+    }
+    if (key === stamp) return cached;
+    try {
+      cached = readPause(dataDir);
+    } catch {
+      cached = { paused: true, by: 'machine', since: null };
+    }
+    stamp = key;
+    return cached;
+  };
+}
+
+/**
+ * Pauses or resumes the worker. Switching on is always allowed. Switching off is refused when the pause was set on
+ * the machine and the request comes from the hub (`by: 'hub'`): a pause set at the machine is lifted only there.
+ * Returns what happened. The settings version goes up by one only when the switch really changed, and the change
+ * is written to the worker's log.
+ */
+export function setPause(
+  dataDir: string,
+  on: boolean,
+  by: PauseBy
+): { changed: boolean; refused?: string; settingsVersion: number; pause: PauseState } {
+  const existing = readFile(dataDir);
+  const current = pauseOf(existing);
+  const version = existing.settingsVersion ?? 0;
+  const log = new WorkerLog(dataDir);
+  if (!on && current.paused && current.by === 'machine' && by === 'hub') {
+    const refused = 'The pause was set on the machine itself, so it can only be lifted there.';
+    log.write('refused', `resume asked by the hub: ${refused}`);
+    return { changed: false, refused, settingsVersion: version, pause: current };
+  }
+  if (on === current.paused) return { changed: false, settingsVersion: version, pause: current };
+  const next: WorkerConfigFile = { ...existing, settingsVersion: version + 1, allowedFolders: existing.allowedFolders ?? [] };
+  if (on) next.paused = { by, since: new Date().toISOString() };
+  else delete next.paused;
+  writeFile(dataDir, next);
+  log.write('settings', on ? `paused by the ${by}` : `resumed by the ${by}`);
+  return { changed: true, settingsVersion: version + 1, pause: pauseOf(next) };
 }
 
 /** Writes `worker.json` in one step (a temporary file, then a rename), readable by this user only. */
@@ -130,6 +211,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     settingsVersion: file.settingsVersion ?? 0,
     // The environment variable lists plain paths, which keep full rights (as before folders had modes).
     allowedFolders: folderEnv !== undefined ? splitFolderList(folderEnv).map(legacyFolderEntry) : (file.allowedFolders ?? []),
+    pause: pauseOf(file),
   };
 }
 
@@ -137,6 +219,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
 export function savePairing(dataDir: string, pairing: { hubUrl: string; workerId: string; name: string }): void {
   const existing = readFile(dataDir);
   writeFile(dataDir, { ...existing, ...pairing, allowedFolders: existing.allowedFolders ?? [] });
+  new WorkerLog(dataDir).write('settings', `paired with the hub as "${pairing.name}"`);
 }
 
 /** The worker's copy of the schedule. A plain file in the data folder; the hub's copy is the truth. */
@@ -184,6 +267,10 @@ export function saveAllowedFolders(dataDir: string, folders: readonly (string | 
   const version = existing.settingsVersion ?? 0;
   if (existing.allowedFolders !== undefined && sameFolderEntries(before, next)) return version;
   writeFile(dataDir, { ...existing, settingsVersion: version + 1, allowedFolders: next });
+  new WorkerLog(dataDir).write(
+    'settings',
+    `allowed folders changed (version ${version + 1}): ${next.map((e) => `${e.path} [${e.mode}${e.deletes ? ', deletes' : ''}]`).join('; ') || 'none'}`
+  );
   return version + 1;
 }
 

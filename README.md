@@ -199,6 +199,16 @@ and web UI, the worker moves files on its own disks.
 4. **Run it:** `fileshuttle-server worker`. It connects to `wss://<hub>/api/workers/ws`,
    keeps a local copy of its schedule (so it keeps running while the hub is away),
    reconnects with a back-off up to 60 s, and sends a heartbeat every 30 s.
+5. **Pause and the log.** `fileshuttle-server worker pause` makes the machine run
+   nothing (schedules, watched folders, Run now and undo are all refused, never
+   queued; a job already running stops before its next step); `worker resume`
+   lifts it. The switch is in `worker.json`, so a running worker notices it before
+   its next run. A pause set on the machine can only be lifted on the machine.
+   `worker status` shows the pairing, the pause, the settings version and what each
+   folder allows. The worker keeps its own record in `worker.log` in its data
+   folder (one line per command received, change to its settings, refusal and
+   finished run; rotated at 1 MB, three old files kept); `worker log -n 40` prints
+   the end of it. The machine's file is the record, whatever the hub shows.
 
 Settings (environment, then `worker.json` in the data folder; default
 `~/.local/share/fileshuttle-worker`, `%LOCALAPPDATA%\FileShuttleWorker` on Windows):
