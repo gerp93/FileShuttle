@@ -7,7 +7,9 @@ import { initDatabase } from '../database/schema';
 import type { Database } from '../database/sqlite';
 import { getLocalWorkerId, getWorker, getWorkerSettings, listQueuedRuns, listWorkers } from '../database/workers';
 import type { WorkerInfo } from '../../shared/types';
-import { createPauseReader, loadWorkerConfig, readPause, saveAllowedFolders, setPause } from '../worker/workerConfig';
+import { createPauseReader, loadWorkerConfig, readPause, saveAllowedFolders, savePairing, setPause } from '../worker/workerConfig';
+import { SoftPasskey } from '../worker/webauthnTestUtils';
+import { newChallenge } from '../worker/webauthn';
 import { WorkerLog } from '../worker/workerLog';
 import { createSettingsPort, readView } from '../worker/settingsPort';
 import { listTree, makeTempDir, removeDir, writeFile } from '../engine/testUtils';
@@ -527,6 +529,8 @@ describe('machines and jobs', () => {
 
 // ---------------------------------------------------------------- the worker's own settings
 
+const HUB = 'https://holocron.example.ts.net:8765';
+
 describe('settings over the wire (protocol 3)', () => {
   let dataDir: string;
   beforeEach(() => {
@@ -538,6 +542,7 @@ describe('settings over the wire (protocol 3)', () => {
   /** A real worker with a real settings file. */
   function connectWithSettings(workerId: string, token: string, folders: Parameters<typeof saveAllowedFolders>[1]) {
     saveAllowedFolders(dataDir, folders);
+    savePairing(dataDir, { hubUrl: HUB, workerId, name: 'PC' });
     const allowed = new AllowedFolders(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dataDir }).allowedFolders);
     const log = new WorkerLog(dataDir);
     return connectRuntime(workerId, token, {
@@ -585,7 +590,7 @@ describe('settings over the wire (protocol 3)', () => {
     runtime.shutdown();
   });
 
-  it('a widening is refused by the worker, whatever the hub says, and nothing changes', async () => {
+  it('a widening is never applied on the hub being asked: it waits, and nothing changes until it is approved', async () => {
     const { workerId, token } = pairMachine('PC');
     const a = path.join(root, 'a');
     const { runtime } = connectWithSettings(workerId, token, [{ path: a, mode: 'read', deletes: false }]);
@@ -597,11 +602,54 @@ describe('settings over the wire (protocol 3)', () => {
       { kind: 'setFolder', path: path.join(root, 'new'), mode: 'read', deletes: false },
     ]) {
       const outcome = await hub.changeWorkerSettings(workerId, change);
-      expect(outcome.outcome, JSON.stringify(change)).toBe('refused');
-      expect(outcome.message).toMatch(/more access/);
+      expect(outcome.outcome, JSON.stringify(change)).toBe('needs_approval');
+      expect(outcome.pending?.describe).toBeTruthy();
+      expect(outcome.pending?.credentials).toEqual([]);
     }
     expect(fs.readFileSync(path.join(dataDir, 'worker.json'), 'utf8')).toBe(before);
-    expect(new WorkerLog(dataDir).recent(50).join('\n')).toMatch(/refused.*widens access/);
+    expect(await hub.listApprovals(workerId)).toHaveLength(3);
+    expect(new WorkerLog(dataDir).recent(50).join('\n')).toMatch(/waiting for approval/);
+    runtime.shutdown();
+  });
+
+  it('a passkey is registered, confirmed on the machine, then approves a widening; a replay, a forgery and another passkey do not', async () => {
+    const { workerId, token } = pairMachine('PC');
+    const a = path.join(root, 'a');
+    const { runtime } = connectWithSettings(workerId, token, [{ path: a, mode: 'read', deletes: false }]);
+    await settle();
+    const phone = new SoftPasskey({ origin: HUB });
+    // Register: the hub carries the challenge out and the new passkey back; the worker checks it.
+    const options = await hub.beginPasskey(workerId, 'iPhone');
+    expect(options).toMatchObject({ rpId: 'holocron.example.ts.net', origin: HUB, label: 'iPhone' });
+    const registered = await hub.answerApproval(workerId, { op: 'registerFinish', id: options.id, credential: phone.create(options.challenge) });
+    expect(registered.outcome).toBe('needs_approval');
+    // A new way to approve is a widening: with no passkey yet, only the person at the machine can confirm it.
+    const refusedByHub = await hub.answerApproval(workerId, { op: 'submit', id: registered.pending!.id, assertion: phone.get(registered.pending!.challenge) });
+    expect(refusedByHub.outcome).toBe('refused');
+    const local = createSettingsPort({ dataDir, log: new WorkerLog(dataDir) });
+    expect(local.confirmLocal(registered.pending!.code).outcome).toBe('applied');
+    expect(local.view().approvers.map((x) => x.label)).toEqual(['iPhone']);
+
+    // A widening now lists the passkey that may approve it.
+    const asked = await hub.changeWorkerSettings(workerId, { kind: 'setFolder', path: a, mode: 'read-write', deletes: false });
+    expect(asked.pending!.credentials.map((c) => c.label)).toEqual(['iPhone']);
+    const p = asked.pending!;
+    // A signature for another challenge (what a hub would have to forge), and one from an unregistered passkey, are refused.
+    expect((await hub.answerApproval(workerId, { op: 'submit', id: p.id, assertion: phone.get(newChallenge()) })).outcome).toBe('refused');
+    const stranger = new SoftPasskey({ origin: HUB });
+    expect((await hub.answerApproval(workerId, { op: 'submit', id: p.id, assertion: stranger.get(p.challenge) })).outcome).toBe('refused');
+    expect(readView(dataDir).allowedFolders[0]).toMatchObject({ mode: 'read', deletes: false });
+    // The right signature applies exactly what the worker wrote down.
+    const good = phone.get(p.challenge);
+    const done = await hub.answerApproval(workerId, { op: 'submit', id: p.id, assertion: good });
+    expect(done.outcome).toBe('applied');
+    expect(readView(dataDir).allowedFolders[0]).toMatchObject({ mode: 'read-write', deletes: false });
+    expect(getWorkerSettings(db, workerId)!.settings.allowedFolders[0]).toMatchObject({ mode: 'read-write' });
+    // One use: the same signature again finds nothing waiting.
+    expect((await hub.answerApproval(workerId, { op: 'submit', id: p.id, assertion: good })).outcome).toBe('refused');
+    const log = new WorkerLog(dataDir).recent(100).join('\n');
+    expect(log).toMatch(/approved by the passkey "iPhone"/);
+    expect(log).not.toContain(good.signature);
     runtime.shutdown();
   });
 
@@ -618,9 +666,12 @@ describe('settings over the wire (protocol 3)', () => {
     expect((await hub.changeWorkerSettings(workerId, { kind: 'pause', on: false })).outcome).toBe('applied');
     // A pause set on the machine itself is not the hub's to lift.
     setPause(dataDir, true, 'machine');
-    const refused = await hub.changeWorkerSettings(workerId, { kind: 'pause', on: false });
-    expect(refused.outcome).toBe('refused');
+    const asked = await hub.changeWorkerSettings(workerId, { kind: 'pause', on: false });
+    expect(asked.outcome).toBe('needs_approval');
     expect(readPause(dataDir)).toMatchObject({ paused: true, by: 'machine' });
+    // Only approval (here: the person at the machine) lifts it.
+    expect(createSettingsPort({ dataDir, log: new WorkerLog(dataDir) }).confirmLocal(asked.pending!.code).outcome).toBe('applied');
+    expect(readPause(dataDir).paused).toBe(false);
     runtime.shutdown();
   });
 

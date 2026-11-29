@@ -69,7 +69,7 @@ export class SoftPasskey {
   private authData(rpId: string, flags: number, withCredential: boolean): Buffer {
     const counter = Buffer.alloc(4);
     counter.writeUInt32BE(this.counter);
-    const parts = [crypto.createHash('sha256').update(rpId).digest(), Buffer.from([flags]), counter];
+    const parts: Buffer[] = [crypto.createHash('sha256').update(rpId).digest(), Buffer.from([flags]), counter];
     if (withCredential) {
       const idLength = Buffer.alloc(2);
       idLength.writeUInt16BE(this.idBytes.length);

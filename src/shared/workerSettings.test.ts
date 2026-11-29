@@ -18,6 +18,7 @@ const view = (over: Partial<WorkerSettingsView> = {}): WorkerSettingsView => ({
     { path: 'D:\\Archive', mode: 'read', deletes: false },
     { path: 'D:\\Work', mode: 'read-write', deletes: false },
   ],
+  approvers: [{ id: 'abc', label: 'iPhone', addedAt: '2026-11-29T00:00:00.000Z', origin: 'https://h.example.ts.net:8765' }],
   ...over,
 });
 

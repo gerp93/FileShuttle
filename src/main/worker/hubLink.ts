@@ -16,7 +16,9 @@ import {
   WorkerConfig,
 } from './workerConfig';
 import { WorkerLog } from './workerLog';
-import { createSettingsPort } from './settingsPort';
+import { createSettingsPort, type SettingsPort } from './settingsPort';
+import type { PendingApproval } from '../../shared/approvals';
+import type { SettingsOutcome } from '../../shared/workerSettings';
 import { WorkerRuntime } from './workerRuntime';
 import type { RunSettings } from '../settings/appSettings';
 
@@ -47,6 +49,8 @@ export interface HubLinkOptions {
   backoffMaxMs?: number;
   heartbeat?: boolean;
   platform?: string;
+  /** Called on this computer after something that gave it more access was approved (the app shows a notification). */
+  onWidened?: (text: string) => void;
 }
 
 /** The mappings and jobs of this computer, as the hub's import expects them. */
@@ -62,6 +66,7 @@ export class HubLink {
   private transport: RemoteTransport | null = null;
   private outbox: Outbox | null = null;
   private lastProblem: string | null = null;
+  private port: SettingsPort | null = null;
   private readonly tokens: TokenStore;
   private readonly log: (message: string) => void;
 
@@ -122,6 +127,8 @@ export class HubLink {
 
     const allowed = new AllowedFolders(config.allowedFolders);
     const workerLog = new WorkerLog(config.dataDir);
+    const port = createSettingsPort({ dataDir: config.dataDir, log: workerLog, allowedFolders: allowed });
+    this.port = port;
     if (allowed.isEmpty) {
       this.lastProblem = 'No folders are allowed on this computer yet, so it refuses every folder. Allow the folders your jobs use.';
     }
@@ -146,7 +153,8 @@ export class HubLink {
       allowedFolders: allowed,
       pause: createPauseReader(config.dataDir),
       log: workerLog,
-      settings: createSettingsPort({ dataDir: config.dataDir, log: workerLog, allowedFolders: allowed }),
+      settings: port,
+      onWidened: this.opts.onWidened,
       outbox,
       scheduleStore: createScheduleStore(config.dataDir),
       heartbeat: this.opts.heartbeat ?? true,
@@ -158,6 +166,26 @@ export class HubLink {
     this.transport = transport;
     this.outbox = outbox;
     return true;
+  }
+
+  /** The settings and approvals of this computer: the running worker's, or one read from the data folder. */
+  private settingsPort(): SettingsPort {
+    return this.port ?? createSettingsPort({ dataDir: this.opts.dataDir, log: new WorkerLog(this.opts.dataDir) });
+  }
+
+  /** Requests waiting for approval on this computer (the tray lists them for the person at the machine). */
+  pendingApprovals(): PendingApproval[] {
+    return this.settingsPort().pending();
+  }
+
+  /** The person at this computer approves a waiting request. */
+  confirmApproval(id: string): SettingsOutcome {
+    return this.settingsPort().confirmLocal(id);
+  }
+
+  /** The person at this computer drops a waiting request. */
+  denyApproval(id: string): SettingsOutcome {
+    return this.settingsPort().denyLocal(id);
   }
 
   /** Stops the worker (the pairing stays: `start()` brings it back). */
