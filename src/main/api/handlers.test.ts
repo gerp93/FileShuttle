@@ -27,7 +27,6 @@ const LEGACY_CHANNELS = [
 
 const NEW_CHANNELS = [
   'dialogs:listFolder', 'remote:getSettings', 'remote:setSettings', 'remote:setPassword',
-  'mcp:listTokens', 'mcp:createToken', 'mcp:revokeToken',
   'hubLink:getState', 'hubLink:connect', 'hubLink:disconnect', 'hubLink:setAllowedFolders', 'hubLink:suggestFolders',
   'hubLink:sendDefinitions', 'hubLink:openHub',
   'workers:list', 'workers:createPairCode', 'workers:remove',
@@ -55,7 +54,7 @@ describe('handler table', () => {
 
   it('never exposes desktop-only things over HTTP', () => {
     for (const channel of HTTP_CHANNELS) {
-      expect(channel).not.toMatch(/^(shell|dbLocation|remote|mcp|updates):/);
+      expect(channel).not.toMatch(/^(shell|dbLocation|remote|updates):/);
     }
     expect(HTTP_CHANNELS).not.toContain('dialogs:pickFolder');
     expect(HTTP_CHANNELS).not.toContain('settings:setStartup');

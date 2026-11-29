@@ -11,7 +11,6 @@ import { useTheme } from '../context/ThemeContext';
 import { FletThemeId, getThemeList } from '../utils/themes';
 import { isWebMode } from '../utils/platform';
 import RemoteAccessSection from '../components/RemoteAccessSection';
-import McpAccessSection from '../components/McpAccessSection';
 import MachinesSection from '../components/MachinesSection';
 import HubLinkSection from '../components/HubLinkSection';
 
@@ -267,10 +266,6 @@ export default function Settings() {
           <hr className="divider" />
 
           <RemoteAccessSection />
-
-          <hr className="divider" />
-
-          <McpAccessSection />
 
           <hr className="divider" />
 

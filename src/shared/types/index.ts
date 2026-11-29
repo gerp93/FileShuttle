@@ -277,13 +277,6 @@ export interface RemoteSettingsInput {
   allowedLogins?: string[];
 }
 
-/** An MCP access token as shown in Settings and by the CLI. The token itself is never kept. */
-export interface McpTokenInfo {
-  name: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-}
-
 /** A machine (worker) as shown in Settings > Machines and in the machine pickers. */
 export interface WorkerInfo {
   id: string;

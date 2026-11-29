@@ -51,8 +51,6 @@ export interface RemoteServerOptions {
   checkPassword: (password: string) => Promise<boolean>;
   /** Tailscale logins allowed in; empty means no restriction. Read on every request. */
   getAllowedLogins: () => string[];
-  /** The MCP endpoint (POST /mcp). It does its own auth (bearer token); null/absent leaves /mcp unserved. */
-  mcp?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
   /** Worker pairing and the worker WebSocket (`/api/workers/pair`, `/api/workers/ws`); unserved when absent. */
   workers?: WorkerEndpoints;
   onError?: (message: string) => void;
@@ -307,9 +305,7 @@ export class RemoteServer {
         return this.json(res, 400, { ok: false, error: 'Bad request.' });
       }
 
-      if (pathname === '/mcp' && this.opts.mcp) {
-        await this.opts.mcp(req, res);
-      } else if (pathname === '/api' || pathname.startsWith('/api/')) {
+      if (pathname === '/api' || pathname.startsWith('/api/')) {
         await this.handleApi(req, res, pathname);
       } else {
         await this.serveStatic(req, res, pathname);

@@ -212,3 +212,25 @@ describe('copy before the first native open', () => {
     expect(fs.existsSync(preNativeCopyPathFor(dbPath))).toBe(false);
   });
 });
+
+describe('the retired MCP token table', () => {
+  it('is not created on a new database', async () => {
+    db = await initDatabase(dbPath);
+    expect(queryOne(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mcp_tokens'")).toBeNull();
+  });
+
+  it('is left alone, with its rows, in a database that already has it (hub 0.0.37-0.0.39)', async () => {
+    db = await initDatabase(dbPath);
+    run(
+      db,
+      `CREATE TABLE mcp_tokens (name TEXT PRIMARY KEY COLLATE NOCASE, token_hash TEXT NOT NULL UNIQUE,
+         created_at TEXT NOT NULL, last_used_at TEXT)`
+    );
+    run(db, "INSERT INTO mcp_tokens (name, token_hash, created_at) VALUES ('old', 'abc', '2026-01-01T00:00:00Z')");
+    db.close();
+
+    db = await initDatabase(dbPath);
+
+    expect(queryAll(db, 'SELECT name, token_hash FROM mcp_tokens')).toEqual([{ name: 'old', token_hash: 'abc' }]);
+  });
+});

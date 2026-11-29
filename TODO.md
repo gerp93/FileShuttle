@@ -22,8 +22,8 @@ and this repo's `REPO_SCOPE.md` entry for that). Just what's not built yet.
   `hub`/`all`, loopback + `tailscale serve`; phase 5a added `worker`, pairing, tokens and
   an outbox). Still to do: a Windows build of the headless worker and starting it at logon (the desktop app is already a worker
   while it runs). Not tried on a real second machine over a real tailnet (the Windows DPAPI path has now run for real:
-  its script was invalid and is fixed). Phase 4b (MCP, assistant retired) is
-  done but not tried against a real MCP client. Not checked yet: the .deb built and installed by the real
+  its script was invalid and is fixed). File Shuttle ships no MCP server (it was
+  removed again: the KVG MCP gateway reaches the normal HTTP API instead). Not checked yet: the .deb built and installed by the real
   workflow, Node SEA's `process.argv` handling, and a real tailnet.
 
 - Windows Task Scheduler integration so scheduled mappings can run even

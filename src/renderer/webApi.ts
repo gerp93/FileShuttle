@@ -185,11 +185,6 @@ export function createWebApi(): FileShuttleAPI {
       createPairCode: () => rpc('workers:createPairCode'),
       remove: (workerId) => rpc('workers:remove', workerId),
     },
-    mcp: {
-      listTokens: () => unavailable(),
-      createToken: () => unavailable(),
-      revokeToken: () => unavailable(),
-    },
     hubLink: {
       getState: () => unavailable(),
       connect: () => unavailable(),

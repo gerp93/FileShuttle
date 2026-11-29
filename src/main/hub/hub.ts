@@ -72,10 +72,7 @@ interface Pending {
  * forwards commands (run, cancel, preview, undo, folder lookups) to the right worker by request
  * id, and turns the workers' reports into database rows (run history above all).
  *
- * The window, the phone page and the MCP tools (mcp/tools.ts) all reach a worker through here.
- * One exception is kept direct on purpose: the MCP tools' draft checks (checkMapping) and their
- * recursive list_folder read this machine's own folders in-process, because routing them would
- * mean new command shapes for no gain until a second worker exists.
+ * The window and the phone page both reach a worker through here.
  */
 export class Hub {
   private links = new Map<string, WorkerLink>();
