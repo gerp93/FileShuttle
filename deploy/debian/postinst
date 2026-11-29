@@ -33,7 +33,7 @@ case "$1" in
         echo "FileShuttle server installed (not started)." >&2
         echo "  1. Set the web password:   sudo -u $USER_NAME fileshuttle-server set-password" >&2
         echo "  2. Start it:               sudo systemctl start $UNIT" >&2
-        echo "  3. Publish it to your tailnet only:   sudo tailscale serve --bg 8765   (never tailscale funnel)" >&2
+        echo "  3. Publish it to your tailnet only, on its own port (leaves https://<name>.<tailnet>.ts.net free): sudo tailscale serve --bg --https=8765 http://127.0.0.1:8765   (never tailscale funnel)" >&2
       else
         # Upgrade: pick up the new program if it was running; a stopped service stays stopped.
         systemctl try-restart "$UNIT" || true

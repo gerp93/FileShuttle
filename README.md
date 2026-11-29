@@ -71,15 +71,18 @@ FileShuttle can serve its full UI to your phone's browser over your private
 2. In a terminal on the PC, publish that port to your tailnet:
 
    ```
-   tailscale serve --bg 8765
+   tailscale serve --bg --https=8765 http://127.0.0.1:8765
    ```
 
-   **Never use `tailscale funnel`** — that would put the app on the public
-   internet. `tailscale serve` keeps it inside your tailnet and adds the
-   `Tailscale-User-Login` header the optional allow list below relies on.
+   This gives FileShuttle its own address on a port of its own and leaves the plain
+   `https://<pc-name>.<tailnet>.ts.net` (port 443) free for other things; use the
+   port you set above if you changed it. **Never use `tailscale funnel`** — that
+   would put the app on the public internet. `tailscale serve` keeps it inside your
+   tailnet and adds the `Tailscale-User-Login` header the optional allow list below
+   relies on.
 3. On the phone (signed in to the same tailnet), open the address
-   `tailscale serve` prints (`https://<pc-name>.<tailnet>.ts.net`) and sign in
-   with the password.
+   `tailscale serve` prints (`https://<pc-name>.<tailnet>.ts.net:8765`, with the
+   port) and sign in with the password.
 
 What you get: jobs, mappings, history, undo and settings, with live progress. Folders are
 picked with an in-page folder browser (it lists the PC's folders). Desktop-only things —
@@ -115,7 +118,7 @@ fileshuttle-server set-password   # asks twice (hidden); or pipe the password on
 fileshuttle-server all            # hub + a worker in this process (what the service runs)
 fileshuttle-server hub            # hub only
 fileshuttle-server pair-code      # make a one-time code for pairing a machine (hub's data folder)
-fileshuttle-server worker pair --hub https://<hub address> --code ABCD-2345 [--name "Office PC"]
+fileshuttle-server worker pair --hub https://<hub name>.<tailnet>.ts.net:8765 --code ABCD-2345 [--name "Office PC"]
 fileshuttle-server worker         # run as a paired worker (see "Workers on other machines")
 ```
 
@@ -124,8 +127,16 @@ fileshuttle-server worker         # run as a paired worker (see "Workers on othe
   `FILESHUTTLE_SERVER_ALLOW_NON_LOOPBACK=1`, which is not needed and not
   recommended. It can move and delete files, so it is never exposed directly.
 - **Reach it with `tailscale serve`, never Funnel:**
-  `sudo tailscale serve --bg 8765` shares it with your tailnet only.
-  `tailscale funnel` would publish it to the whole internet; don't.
+  `sudo tailscale serve --bg --https=8765 http://127.0.0.1:8765` shares it with your
+  tailnet only, at its own address `https://<hub name>.<tailnet>.ts.net:8765`, and
+  leaves the plain `https://<hub name>.<tailnet>.ts.net` (port 443) free for other
+  apps or a landing page. Do not use `tailscale serve --bg 8765`, which claims the
+  root of port 443. `tailscale funnel` would publish it to the whole internet; don't.
+  A box that already has the old rule keeps working until you change it: add the
+  new rule, check the new address, then take the old one away with
+  `sudo tailscale serve --https=443 off` (this package never rewrites a running
+  Serve config). Whatever uses the old address (a paired worker, a phone bookmark)
+  must be given the new one.
 - **Settings** are in `/etc/fileshuttle-server/server.env` (all commented
   defaults, no secrets): data folder (`/var/lib/fileshuttle-server`), port, host,
   web folder, trash folder. The password is stored hashed in the database.
@@ -159,8 +170,8 @@ and web UI, the worker moves files on its own disks.
    phone page), or `fileshuttle-server pair-code`. It shows `XXXX-XXXX`, valid 10
    minutes, usable once; five wrong tries void every open code. Only a hash is kept.
 2. **Pair.** On the other machine:
-   `fileshuttle-server worker pair --hub https://<hub address> --code XXXX-XXXX --name "Office PC"`.
-   The hub address must be `https://` (a tailnet name behind `tailscale serve`);
+   `fileshuttle-server worker pair --hub https://<hub name>.<tailnet>.ts.net:8765 --code XXXX-XXXX --name "Office PC"`.
+   The hub address is the hub's own Serve address, including its port. It must be `https://` (a tailnet name behind `tailscale serve`);
    plain `http://` is accepted only for `127.0.0.1`, `localhost` and `::1`, and
    anything else is refused before the code is sent. The worker gets a long random
    token: Linux/macOS keep it in a `0600` file in a `0700` folder, Windows

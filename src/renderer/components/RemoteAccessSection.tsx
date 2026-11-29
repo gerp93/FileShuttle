@@ -50,7 +50,7 @@ export default function RemoteAccessSection() {
       <p className="muted">
         Open FileShuttle from your phone&apos;s browser over your private Tailscale network. Off by default.
         FileShuttle only listens on this PC (127.0.0.1); publish it with{' '}
-        <code>tailscale serve --bg {settings.port}</code> and never with Tailscale Funnel.
+        <code>tailscale serve --bg --https={settings.port} http://127.0.0.1:{settings.port}</code> (its own address, ending in <code>:{settings.port}</code>) and never with Tailscale Funnel.
       </p>
 
       <div className="switch-row" style={{ marginBottom: 8 }}>

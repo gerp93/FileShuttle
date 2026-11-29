@@ -71,7 +71,7 @@ export default function HubLinkSection() {
             Let a FileShuttle hub on another computer (for example your house server) manage this computer&apos;s jobs. The hub
             keeps the mappings, jobs, schedules and history; this computer runs them against its own folders, and only the folders
             you allow. While connected, this app&apos;s own jobs are paused (nothing is deleted). On the hub, make a pairing code
-            (Settings → Machines → Pair a Machine, or <code>fileshuttle-server pair-code</code>), then enter its https address and
+            (Settings → Machines → Pair a Machine, or <code>fileshuttle-server pair-code</code>), then enter its https address (with its port, as Tailscale Serve shows it) and
             the code here.
           </p>
           <div className="remote-form">
@@ -79,7 +79,7 @@ export default function HubLinkSection() {
               Hub address (https)
               <input
                 value={hubUrl}
-                placeholder="https://holocron.example.ts.net"
+                placeholder="https://holocron.example.ts.net:8765"
                 spellCheck={false}
                 onChange={(e) => setHubUrl(e.target.value)}
               />
