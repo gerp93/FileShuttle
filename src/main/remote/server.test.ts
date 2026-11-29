@@ -244,6 +244,30 @@ describe('CSRF and request validation', () => {
     expect(res.status).toBe(200);
   });
 
+  it('accepts an Origin with an explicit port when Serve sits on its own port (https://host:8765)', async () => {
+    await start();
+    const res = await request('POST', '/api/login', {
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'pc.tailnet.ts.net:8765',
+        Origin: 'https://pc.tailnet.ts.net:8765',
+        'X-FileShuttle': '1',
+      },
+      body: JSON.stringify({ password: PASSWORD }),
+    });
+    expect(res.status).toBe(200);
+    const wrongPort = await request('POST', '/api/login', {
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'pc.tailnet.ts.net:8765',
+        Origin: 'https://pc.tailnet.ts.net',
+        'X-FileShuttle': '1',
+      },
+      body: JSON.stringify({ password: PASSWORD }),
+    });
+    expect(wrongPort.status).toBe(403);
+  });
+
   it('answers 404 for unknown or unlisted channels, even if a handler exists', async () => {
     await start();
     const session = await signIn();

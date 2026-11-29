@@ -139,7 +139,7 @@ async function pairCodeCommand(): Promise<number> {
     const made = createPairingCode(db);
     flushDatabase(db);
     console.log(made.code);
-    console.error(`This code works once and expires at ${made.expiresAt} (10 minutes). On the worker machine run:\n  fileshuttle-server worker pair --hub <the hub's https address> --code ${made.code}`);
+    console.error(`This code works once and expires at ${made.expiresAt} (10 minutes). On the worker machine run:\n  fileshuttle-server worker pair --hub <the hub's https address, with its port, e.g. https://<hub name>.<tailnet>.ts.net:8765> --code ${made.code}`);
     return 0;
   } finally {
     db.close();

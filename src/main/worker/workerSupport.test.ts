@@ -20,6 +20,7 @@ describe('validateHubUrl', () => {
   it('accepts https, and http only for this computer itself', () => {
     expect(validateHubUrl('https://hub.example.ts.net')).toBe('https://hub.example.ts.net');
     expect(validateHubUrl('https://hub.example.ts.net:8443/')).toBe('https://hub.example.ts.net:8443');
+    expect(validateHubUrl('https://hub.example.ts.net:8765')).toBe('https://hub.example.ts.net:8765');
     expect(validateHubUrl('http://127.0.0.1:8765')).toBe('http://127.0.0.1:8765');
     expect(validateHubUrl('http://localhost:8765')).toBe('http://localhost:8765');
     expect(validateHubUrl('http://[::1]:8765')).toBe('http://[::1]:8765');
