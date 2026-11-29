@@ -49,8 +49,8 @@ describe('the server entry does not import Electron', () => {
       expect(names).not.toContain(desktopOnly);
     }
     expect(names.some((n) => n.startsWith('src/main/agent/'))).toBe(false);
-    // The MCP server is shared code and must be in the headless bundle.
-    expect(names).toContain('src/main/mcp/mcpEndpoint.ts');
+    // File Shuttle ships no MCP server: the KVG MCP gateway reaches it through the normal HTTP API.
+    expect(names.some((n) => n.startsWith('src/main/mcp/'))).toBe(false);
   });
 });
 

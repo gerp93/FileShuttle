@@ -16,7 +16,6 @@ import type {
   MappingRecord,
   PurgeResult,
   HubLinkState,
-  McpTokenInfo,
   PairCodeInfo,
   WorkerInfo,
   RemoteSettingsInput,
@@ -107,17 +106,11 @@ interface FileShuttleAPI {
     setSettings: (input: RemoteSettingsInput) => Promise<RemoteState>;
     setPassword: (password: string) => Promise<RemoteState>;
   };
-  /** MCP access tokens (Settings, desktop only). A new token is returned once and never kept. */
   /** Machines that run jobs (Settings > Machines). */
   workers: {
     list: () => Promise<WorkerInfo[]>;
     createPairCode: () => Promise<PairCodeInfo>;
     remove: (workerId: string) => Promise<boolean>;
-  };
-  mcp: {
-    listTokens: () => Promise<McpTokenInfo[]>;
-    createToken: (name: string) => Promise<{ name: string; token: string }>;
-    revokeToken: (name: string) => Promise<boolean>;
   };
   /** Connect this computer to a hub on another computer, so it runs the hub's jobs (Settings, desktop only). */
   hubLink: {

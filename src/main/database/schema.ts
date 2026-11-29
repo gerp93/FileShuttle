@@ -13,13 +13,10 @@ let currentDbPath: string | null = null;
 let recoveryNotice: string | null = null;
 
 export const STATEMENTS = [
-  // Access tokens for the MCP server. Only a SHA-256 hash of each token is kept, never the token.
-  `CREATE TABLE IF NOT EXISTS mcp_tokens (
-    name          TEXT PRIMARY KEY COLLATE NOCASE,
-    token_hash    TEXT NOT NULL UNIQUE,
-    created_at    TEXT NOT NULL,
-    last_used_at  TEXT
-  )`,
+  // NOTE: there is deliberately no `mcp_tokens` table here any more. File Shuttle 0.0.37-0.0.39 created
+  // one (hashed bearer tokens for a built-in MCP server) and that server is gone. Databases that already
+  // have the table keep it, untouched and unused: it is not dropped, so nothing is lost and a downgrade
+  // still works. New databases never get it.
   `CREATE TABLE IF NOT EXISTS mappings (
     id                          INTEGER PRIMARY KEY AUTOINCREMENT,
     name                        TEXT NOT NULL,
