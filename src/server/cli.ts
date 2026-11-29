@@ -6,7 +6,8 @@ import { flushDatabase, initDatabase } from '../main/database/schema';
 import { setStartupLogQuiet } from '../main/startupLog';
 import { setRemotePassword } from '../main/remote/remoteSettings';
 import { createPairingCode } from '../main/hub/pairing';
-import { loadWorkerConfig, setPause, WorkerConfigError } from '../main/worker/workerConfig';
+import { loadWorkerConfig, saveAllowedFolders, saveApprovers, setPause, WorkerConfigError } from '../main/worker/workerConfig';
+import { createSettingsPort } from '../main/worker/settingsPort';
 import { WorkerLog } from '../main/worker/workerLog';
 import { HubUrlError } from '../main/worker/hubClient';
 import { pairWorker, startWorker } from './workerMode';
@@ -23,6 +24,17 @@ Usage: fileshuttle-server <command>
   worker pause   stop this worker running anything (schedules, watched folders, Run now, undo) until it is resumed
   worker resume  lift a pause set on this machine
   worker status  this worker's pairing, pause switch, settings version and allowed folders (what each allows)
+  worker pending
+                 the requests that wait for approval on this machine (what, its code, how long is left) and its registered passkeys
+  worker confirm <code>
+                 approve a waiting request from this machine itself (the code is on the hub page and in "worker pending")
+  worker deny <code>
+                 drop a waiting request
+  worker allow <folder> [--read-write] [--deletes]
+                 allow a folder on this machine directly (read only unless told otherwise): the way to start, or to recover
+                 when no passkey is available
+  worker forget-passkey <name-or-id>
+                 forget a registered passkey (this machine's own say-so; the hub can never forget the last one)
   worker log [-n 40]
                  the last lines of this worker's own log (commands, changes, refusals, finished runs)
   pair-code      make a one-time code (valid 10 minutes) for pairing a worker; run it on the hub
@@ -219,6 +231,74 @@ function workerStatusCommand(): number {
   return 0;
 }
 
+function workerPort() {
+  const config = loadWorkerConfig();
+  return { config, port: createSettingsPort({ dataDir: config.dataDir, log: new WorkerLog(config.dataDir) }) };
+}
+
+/** `worker pending`: what waits for approval, and who may approve. */
+function workerPendingCommand(): number {
+  const { port } = workerPort();
+  const pending = port.pending();
+  if (pending.length === 0) console.log('Nothing waits for approval.');
+  for (const p of pending) {
+    const left = Math.max(0, Math.round((new Date(p.expiresAt).getTime() - Date.now()) / 1000));
+    console.log(`${p.code}  ${p.describe}  (${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left)`);
+  }
+  const approvers = port.view().approvers;
+  console.log(approvers.length === 0 ? 'No passkey is registered: requests are confirmed here, with "worker confirm <code>".' : `Passkeys: ${approvers.map((a) => a.label).join(', ')}`);
+  return 0;
+}
+
+/** `worker confirm <code>` / `worker deny <code>`: the person at this machine answers a waiting request. */
+function workerAnswerCommand(confirm: boolean, args: string[]): number {
+  if (args.length !== 1) {
+    console.error(`Usage: fileshuttle-server worker ${confirm ? 'confirm' : 'deny'} <code>`);
+    return 2;
+  }
+  const { port } = workerPort();
+  const pending = port.pending().find((p) => p.code === args[0].trim().toUpperCase() || p.code.replace('-', '') === args[0].trim().toUpperCase());
+  const outcome = confirm ? port.confirmLocal(args[0]) : pending ? port.denyLocal(pending.id) : { outcome: 'refused' as const, message: 'No request with that code is waiting.' };
+  console.log(outcome.message);
+  return outcome.outcome === 'refused' ? 1 : 0;
+}
+
+/** `worker allow <folder> [--read-write] [--deletes]`: this machine's own say-so, no approval needed. */
+function workerAllowCommand(args: string[]): number {
+  const flags = args.filter((a) => a.startsWith('--'));
+  const rest = args.filter((a) => !a.startsWith('--'));
+  if (rest.length !== 1 || flags.some((f) => f !== '--read-write' && f !== '--deletes')) {
+    console.error('Usage: fileshuttle-server worker allow <folder> [--read-write] [--deletes]');
+    return 2;
+  }
+  const config = loadWorkerConfig();
+  const mode = flags.includes('--read-write') || flags.includes('--deletes') ? 'read-write' : 'read';
+  const entry = { path: rest[0], mode: mode as 'read' | 'read-write', deletes: flags.includes('--deletes') };
+  const others = config.allowedFolders.filter((f) => f.path.toLowerCase() !== entry.path.toLowerCase());
+  saveAllowedFolders(config.dataDir, [...others, entry]);
+  new WorkerLog(config.dataDir).write('settings', `allowed on this machine itself: ${entry.path} [${entry.mode}${entry.deletes ? ', deletes' : ''}]`);
+  console.log(`Allowed ${entry.path} (${entry.mode === 'read' ? 'read only' : entry.deletes ? 'read-write, deletes allowed' : 'read-write, deletes off'}). A running worker picks it up within half a minute.`);
+  return 0;
+}
+
+/** `worker forget-passkey <name-or-id>`. */
+function workerForgetPasskeyCommand(args: string[]): number {
+  if (args.length !== 1) {
+    console.error('Usage: fileshuttle-server worker forget-passkey <name-or-id>');
+    return 2;
+  }
+  const config = loadWorkerConfig();
+  const found = config.approvers.find((a) => a.id === args[0] || a.label.toLowerCase() === args[0].toLowerCase());
+  if (!found) {
+    console.error('No such passkey. See "fileshuttle-server worker pending" for the names.');
+    return 1;
+  }
+  saveApprovers(config.dataDir, config.approvers.filter((a) => a !== found));
+  new WorkerLog(config.dataDir).write('settings', `passkey "${found.label}" forgotten on this machine itself`);
+  console.log(`Forgot the passkey "${found.label}".`);
+  return 0;
+}
+
 /** `worker log [-n N]`: prints the newest lines of the worker's own log. */
 function workerLogCommand(args: string[]): number {
   let count = 40;
@@ -282,6 +362,11 @@ export async function runCli(args: string[]): Promise<number> {
         if (args[1] === 'resume' && args.length === 2) return workerPauseCommand(false);
         if (args[1] === 'status' && args.length === 2) return workerStatusCommand();
         if (args[1] === 'log') return workerLogCommand(args.slice(2));
+        if (args[1] === 'pending' && args.length === 2) return workerPendingCommand();
+        if (args[1] === 'confirm') return workerAnswerCommand(true, args.slice(2));
+        if (args[1] === 'deny') return workerAnswerCommand(false, args.slice(2));
+        if (args[1] === 'allow') return workerAllowCommand(args.slice(2));
+        if (args[1] === 'forget-passkey') return workerForgetPasskeyCommand(args.slice(2));
         if (args.length > 1) {
           console.error(USAGE);
           return 2;

@@ -32,6 +32,7 @@ import type {
   UpdateMappingInput,
 } from '../shared/types';
 import type { SettingsChange, SettingsOutcome } from '../shared/workerSettings';
+import type { ApprovalOp, PendingApproval, RegistrationOptions } from '../shared/approvals';
 
 interface FileShuttleAPI {
   mappings: {
@@ -112,6 +113,10 @@ interface FileShuttleAPI {
     list: () => Promise<WorkerInfo[]>;
     createPairCode: () => Promise<PairCodeInfo>;
     changeSettings: (workerId: string, change: SettingsChange) => Promise<SettingsOutcome>;
+    listApprovals: (workerId: string) => Promise<PendingApproval[]>;
+    recentChanges: (workerId: string) => Promise<string[]>;
+    beginPasskey: (workerId: string, label: string) => Promise<RegistrationOptions>;
+    answerApproval: (workerId: string, request: ApprovalOp) => Promise<SettingsOutcome>;
     remove: (workerId: string) => Promise<boolean>;
   };
   /** Connect this computer to a hub on another computer, so it runs the hub's jobs (Settings, desktop only). */

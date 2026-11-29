@@ -223,6 +223,14 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'workers:changeSettings': (workerId: string, change: unknown): Promise<SettingsOutcome> =>
       deps.hub.changeWorkerSettings(String(workerId), change),
 
+    // Approving a widening (see shared/approvals.ts): what waits on a machine, its recent log, a new passkey, and the
+    // answers (a passkey signature, a denial, the new passkey coming back). The machine checks everything itself.
+    'workers:listApprovals': (workerId: string) => deps.hub.listApprovals(String(workerId)),
+    'workers:recentChanges': (workerId: string) => deps.hub.recentApprovalLog(String(workerId)),
+    'workers:beginPasskey': (workerId: string, label: unknown) => deps.hub.beginPasskey(String(workerId), label),
+    'workers:answerApproval': (workerId: string, request: unknown): Promise<SettingsOutcome> =>
+      deps.hub.answerApproval(String(workerId), request),
+
     // A one-time code to pair a machine. Only its hash is kept.
     'workers:createPairCode': (): PairCodeInfo => createPairingCode(db()),
 

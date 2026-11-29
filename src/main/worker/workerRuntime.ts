@@ -56,6 +56,11 @@ export interface WorkerRuntimeOptions {
   log?: WorkerLog;
   /** Remote workers only: this machine's own settings, reported to the hub and changed only as the worker allows. */
   settings?: SettingsPort;
+  /**
+   * Called on this machine after something that gave it more access was approved, so the person at the machine sees it
+   * (the desktop shows a notification). The hub is told too, as a warning in its log.
+   */
+  onWidened?: (text: string) => void;
 }
 
 /** A short line saying what the hub asked: ids, folder paths and counts only. */
@@ -75,6 +80,11 @@ export function describeCommand(command: HubCommand): string {
       return `check ${command.role} folder ${command.folder}`;
     case 'settingsChange':
       return `settings change requested: ${JSON.stringify(command.change)}`;
+    case 'approval': {
+      // Never the signature or the key: only what was asked.
+      const r = command.request;
+      return r.op === 'submit' || r.op === 'deny' || r.op === 'registerFinish' ? `approval ${r.op} for request ${r.id}` : r.op === 'registerBegin' ? `approval registerBegin "${r.label}"` : `approval ${r.op}`;
+    }
   }
 }
 
@@ -118,6 +128,12 @@ export class WorkerRuntime implements JobSource {
       opts.onBackgroundRunFinished?.('watched folder', jobId, result)
     );
     opts.endpoint.onMessage((message) => this.handle(message));
+    if (opts.settings) {
+      opts.settings.onWidened = (text) => {
+        this.send({ type: 'log', workerId: opts.workerId, level: 'warn', message: `This machine now allows more: ${text}` });
+        opts.onWidened?.(text);
+      };
+    }
   }
 
   // JobSource -------------------------------------------------------------
@@ -324,6 +340,14 @@ export class WorkerRuntime implements JobSource {
         const outcome = port.apply(command.change);
         this.reportSettings();
         return outcome;
+      }
+      case 'approval': {
+        const port = this.opts.settings;
+        if (!port) throw new Error('This worker keeps no settings of its own that the hub can change.');
+        const result = port.approval(command.request);
+        // An approval may have changed the settings (a folder, a passkey): the hub's copy follows at once.
+        this.reportSettings(false);
+        return result;
       }
     }
   }

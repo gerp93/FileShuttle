@@ -34,7 +34,8 @@ import {
 } from '../database/workers';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
 import { parseSettingsChange, parseSettingsOutcome, parseSettingsView, type SettingsOutcome } from '../../shared/workerSettings';
-import { SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
+import { APPROVAL_PROTOCOL_VERSION, SETTINGS_PROTOCOL_VERSION } from '../../shared/workerProtocol';
+import { parseApprovalOp, parsePending, parseRegistrationOptions, type ApprovalResult, type PendingApproval, type RegistrationOptions } from '../../shared/approvals';
 
 /** The transport as the hub sees one worker: send to it, and be handed what it sends. */
 export interface HubEndpoint {
@@ -568,6 +569,56 @@ export class Hub {
     return outcome;
   }
 
+  /**
+   * Passes an approval request to a machine (list what waits, a passkey signature, deny, a new passkey) and returns what
+   * the machine says. The hub only carries the bytes: the machine checks the signature against the public key it
+   * stored, and applies only the change it wrote down itself.
+   */
+  private async approvalCommand(workerId: string, requestInput: unknown): Promise<ApprovalResult> {
+    const worker = getWorker(this.db, workerId);
+    if (!worker || worker.removedAt) throw new Error('There is no such machine.');
+    if (worker.kind !== 'remote') {
+      throw new Error('This machine runs inside the hub. What it may touch is set by its service (see the server settings), not here.');
+    }
+    const request = parseApprovalOp(requestInput);
+    if (!request) throw new Error('That is not an approval this page can send.');
+    const link = this.links.get(workerId);
+    if (link?.introduced && link.protocolVersion < APPROVAL_PROTOCOL_VERSION) {
+      throw new Error(`"${worker.name}" is running a File Shuttle that cannot approve changes with a passkey. Update it first.`);
+    }
+    const payload = await this.command<unknown>(workerId, (requestId) => ({ type: 'approval', requestId, request }));
+    const result = readApprovalResult(payload);
+    if (!result) throw new Error(`"${worker.name}" answered with something the hub could not read.`);
+    if (result.op === 'outcome') saveWorkerSettings(this.db, workerId, result.outcome.settings, new Date().toISOString());
+    return result;
+  }
+
+  /** The requests waiting for approval on a machine, as the machine reports them. */
+  async listApprovals(workerId: string): Promise<PendingApproval[]> {
+    const result = await this.approvalCommand(workerId, { op: 'list' });
+    return result.op === 'list' ? result.pending : [];
+  }
+
+  /** The machine's own log lines about its settings and approvals (what changed, what was refused, what approved it). */
+  async recentApprovalLog(workerId: string): Promise<string[]> {
+    const result = await this.approvalCommand(workerId, { op: 'recent' });
+    return result.op === 'recent' ? result.lines : [];
+  }
+
+  /** Starts a new passkey for a machine: what the browser needs to make it. */
+  async beginPasskey(workerId: string, label: unknown): Promise<RegistrationOptions> {
+    const result = await this.approvalCommand(workerId, { op: 'registerBegin', label });
+    if (result.op === 'registerBegin') return result.registration;
+    throw new Error(result.op === 'outcome' ? result.outcome.message : 'The machine would not start a passkey.');
+  }
+
+  /** The other approval steps (a signature, a denial, the new passkey coming back), all answered with the machine's outcome. */
+  async answerApproval(workerId: string, request: unknown): Promise<SettingsOutcome> {
+    const result = await this.approvalCommand(workerId, request);
+    if (result.op !== 'outcome') throw new Error('The machine answered something unexpected.');
+    return result.outcome;
+  }
+
   listFolder(folder: string | null | undefined, workerId?: string): Promise<unknown> {
     return this.command(workerId ?? getLocalWorkerId(this.db), (requestId) => ({
       type: 'listFolder',
@@ -584,6 +635,36 @@ export class Hub {
       role,
     }));
   }
+}
+
+/** Reads what a machine answered to an approval request. Anything odd is null. */
+function readApprovalResult(value: unknown): ApprovalResult | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const o = value as Record<string, unknown>;
+  switch (o.op) {
+    case 'list': {
+      if (!Array.isArray(o.pending)) return null;
+      const pending: PendingApproval[] = [];
+      for (const p of o.pending) {
+        const parsed = parsePending(p);
+        if (parsed) pending.push(parsed);
+      }
+      return { op: 'list', pending };
+    }
+    case 'recent':
+      return Array.isArray(o.lines)
+        ? { op: 'recent', lines: o.lines.filter((l): l is string => typeof l === 'string').map((l) => l.slice(0, 700)).slice(-100) }
+        : null;
+    case 'registerBegin': {
+      const registration = parseRegistrationOptions(o.registration);
+      return registration ? { op: 'registerBegin', registration } : null;
+    }
+    case 'outcome': {
+      const outcome = parseSettingsOutcome(o.outcome);
+      return outcome ? { op: 'outcome', outcome } : null;
+    }
+  }
+  return null;
 }
 
 const TRIGGERS = ['manual', 'scheduled', 'undo', 'system'];
