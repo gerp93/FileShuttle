@@ -11,6 +11,27 @@ import type { ScheduleStore } from './workerRuntime';
 export class WorkerConfigError extends Error {}
 
 /**
+ * A registered passkey that may approve a widening. The public key and the counter live here, on the worker, and the
+ * worker checks every signature against them itself; the hub only ever sees `ApproverView` (no key).
+ */
+export interface ApproverRecord {
+  /** The credential id (base64url). */
+  id: string;
+  label: string;
+  /** The public key as SPKI DER, base64url. */
+  publicKey: string;
+  /** COSE algorithm: -7 (ES256) or -257 (RS256). */
+  alg: number;
+  /** The hub host name and address the passkey was made for. */
+  rpId: string;
+  origin: string;
+  signCount: number;
+  addedAt: string;
+  /** What approved adding it: `machine` (confirmed on this machine) or `passkey:<label>`. */
+  addedBy: string;
+}
+
+/**
  * What `worker.json` holds. The hub's address and this machine's id come from pairing; the folders (each with
  * its mode and whether deleting is allowed) are this machine's own settings. `settingsVersion` goes up by one on
  * every change to those settings, so anyone comparing two copies can tell which is newer.
@@ -23,6 +44,7 @@ export interface WorkerConfigFile {
   allowedFolders?: AllowedFolderEntry[];
   /** Present only while paused. */
   paused?: { by: PauseBy; since: string };
+  approvers?: ApproverRecord[];
 }
 
 export interface WorkerConfig {
@@ -35,6 +57,8 @@ export interface WorkerConfig {
   allowedFolders: AllowedFolderEntry[];
   /** The pause switch (not paused when the file says nothing). */
   pause: PauseState;
+  /** The passkeys that may approve a widening. */
+  approvers: ApproverRecord[];
 }
 
 export const CONFIG_FILE = 'worker.json';
@@ -76,6 +100,7 @@ function readFile(dataDir: string): WorkerConfigFile {
     // A plain path (the older form) keeps full rights; an object says what it allows, and says less when it leaves things out.
     out.allowedFolders = o.allowedFolders.map(parseFolderEntry).filter((f): f is AllowedFolderEntry => f !== null);
   }
+  if (Array.isArray(o.approvers)) out.approvers = o.approvers.map(parseApprover).filter((a): a is ApproverRecord => a !== null);
   const p = o.paused;
   if (typeof p === 'object' && p !== null && !Array.isArray(p)) {
     const by = (p as Record<string, unknown>).by;
@@ -86,6 +111,24 @@ function readFile(dataDir: string): WorkerConfigFile {
     out.paused = { by: 'machine', since: '' };
   }
   return out;
+}
+
+function parseApprover(value: unknown): ApproverRecord | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const o = value as Record<string, unknown>;
+  const str = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+  if (!str(o.id) || !str(o.label) || !str(o.publicKey) || typeof o.alg !== 'number' || !str(o.rpId) || !str(o.origin)) return null;
+  return {
+    id: o.id,
+    label: o.label,
+    publicKey: o.publicKey,
+    alg: o.alg,
+    rpId: o.rpId,
+    origin: o.origin,
+    signCount: typeof o.signCount === 'number' && Number.isInteger(o.signCount) && o.signCount >= 0 ? o.signCount : 0,
+    addedAt: typeof o.addedAt === 'string' ? o.addedAt : '',
+    addedBy: typeof o.addedBy === 'string' ? o.addedBy : 'machine',
+  };
 }
 
 function pauseOf(file: WorkerConfigFile): PauseState {
@@ -212,6 +255,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     // The environment variable lists plain paths, which keep full rights (as before folders had modes).
     allowedFolders: folderEnv !== undefined ? splitFolderList(folderEnv).map(legacyFolderEntry) : (file.allowedFolders ?? []),
     pause: pauseOf(file),
+    approvers: file.approvers ?? [],
   };
 }
 
@@ -280,4 +324,26 @@ export function clearPairing(dataDir: string): void {
   void _hubUrl;
   void _workerId;
   writeFile(dataDir, rest);
+}
+
+/**
+ * Saves the registered passkeys, keeping the rest of the file. The settings version goes up by one only when the list
+ * really changed (a passkey added or forgotten). Returns the settings version now in the file.
+ */
+export function saveApprovers(dataDir: string, approvers: readonly ApproverRecord[]): number {
+  const existing = readFile(dataDir);
+  const before = existing.approvers ?? [];
+  const version = existing.settingsVersion ?? 0;
+  const same = before.length === approvers.length && before.every((a, i) => a.id === approvers[i].id && a.label === approvers[i].label);
+  if (same) return version;
+  writeFile(dataDir, { ...existing, settingsVersion: version + 1, allowedFolders: existing.allowedFolders ?? [], approvers: [...approvers] });
+  new WorkerLog(dataDir).write('settings', `registered passkeys changed (version ${version + 1}): ${approvers.map((a) => a.label).join('; ') || 'none'}`);
+  return version + 1;
+}
+
+/** Remembers a passkey's signature counter after a good signature. Not a change to the settings, so the version stays. */
+export function saveApproverCounter(dataDir: string, id: string, signCount: number): void {
+  const existing = readFile(dataDir);
+  if (!existing.approvers?.some((a) => a.id === id)) return;
+  writeFile(dataDir, { ...existing, allowedFolders: existing.allowedFolders ?? [], approvers: existing.approvers.map((a) => (a.id === id ? { ...a, signCount } : a)) });
 }

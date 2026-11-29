@@ -121,16 +121,17 @@ const examples: Record<ProtocolMessage['type'], ProtocolMessage> = {
   listFolder: { type: 'listFolder', requestId: 'r5', folder: null },
   checkFolder: { type: 'checkFolder', requestId: 'r6', folder: '/in', role: 'source' },
   settingsChange: { type: 'settingsChange', requestId: 'r7', change: { kind: 'setFolder', path: '/in', mode: 'read', deletes: false } },
+  approval: { type: 'approval', requestId: 'r8', request: { op: 'list' } },
   settingsReport: {
     type: 'settingsReport',
     workerId: 'w1',
-    settings: { version: 2, name: 'PC', pause: { paused: false, by: null, since: null }, allowedFolders: [{ path: '/in', mode: 'read-write', deletes: false }] },
+    settings: { version: 2, name: 'PC', pause: { paused: false, by: null, since: null }, allowedFolders: [{ path: '/in', mode: 'read-write', deletes: false }], approvers: [] },
   },
 };
 
 describe('worker protocol', () => {
   it('has a version and heartbeat constants', () => {
-    expect(PROTOCOL_VERSION).toBe(3);
+    expect(PROTOCOL_VERSION).toBe(4);
     expect(HEARTBEAT_INTERVAL_MS).toBe(30_000);
     expect(WORKER_OFFLINE_AFTER_MS).toBe(90_000);
   });

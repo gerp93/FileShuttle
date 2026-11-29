@@ -6,6 +6,8 @@
  * Plain data and pure functions only (no fs, no Electron), so the hub, the worker and the page share them.
  */
 
+import { parseApproverViews, parsePending, type ApproverView, type PendingApproval } from './approvals';
+
 export type FolderMode = 'read' | 'read-write';
 
 /** One allowed folder and what is allowed in it. `deletes` only means something with 'read-write'. */
@@ -27,6 +29,8 @@ export interface WorkerSettingsView {
   name: string;
   pause: PauseView;
   allowedFolders: FolderRule[];
+  /** The passkeys that may approve a widening (protocol 4; empty or absent on an older worker). */
+  approvers: ApproverView[];
 }
 
 /**
@@ -34,11 +38,13 @@ export interface WorkerSettingsView {
  *   removeFolder  take a folder away
  *   setFolder     add a folder, or change what an allowed one allows
  *   pause         pause (on = true) or resume (on = false)
+ *   removeApprover  forget a registered passkey (never the last one: that is done on the machine)
  */
 export type SettingsChange =
   | { kind: 'removeFolder'; path: string }
   | { kind: 'setFolder'; path: string; mode: FolderMode; deletes: boolean }
-  | { kind: 'pause'; on: boolean };
+  | { kind: 'pause'; on: boolean }
+  | { kind: 'removeApprover'; id: string };
 
 /**
  *   tighten   gives the machine less to do (a folder removed, write or delete access taken away, a pause): applied at once
@@ -131,6 +137,15 @@ export function classifyChange(current: WorkerSettingsView, change: SettingsChan
         describe: p.by === 'hub' ? 'resume this machine (the hub paused it)' : 'resume this machine (it was paused on the machine itself)',
       };
     }
+    case 'removeApprover': {
+      const found = current.approvers.find((a) => a.id === change.id);
+      if (!found) return { effect: 'none', next: current, describe: 'that passkey is not registered' };
+      return {
+        effect: 'tighten',
+        next: { ...current, approvers: current.approvers.filter((a) => a !== found) },
+        describe: `forget the passkey "${found.label}"`,
+      };
+    }
   }
 }
 
@@ -146,6 +161,8 @@ export interface SettingsOutcome {
   message: string;
   /** The settings after the request (the same as before unless it was applied). */
   settings: WorkerSettingsView;
+  /** With `needs_approval`: the request that now waits (what exactly will change, its challenge and its code). */
+  pending?: PendingApproval;
 }
 
 // ---- reading what comes from the other side ---------------------------------------------------------------------
@@ -167,6 +184,8 @@ export function parseSettingsView(value: unknown): WorkerSettingsView | null {
   const by = p.by === 'machine' || p.by === 'hub' ? p.by : null;
   const since = typeof p.since === 'string' && p.since.length <= 100 ? p.since : null;
   if (!Array.isArray(value.allowedFolders) || value.allowedFolders.length > MAX_FOLDERS) return null;
+  const approvers = parseApproverViews(value.approvers);
+  if (!approvers) return null;
   const folders: FolderRule[] = [];
   for (const f of value.allowedFolders) {
     if (!isObject(f) || typeof f.path !== 'string' || f.path.length === 0 || f.path.length > MAX_TEXT) return null;
@@ -178,6 +197,7 @@ export function parseSettingsView(value: unknown): WorkerSettingsView | null {
     name: value.name,
     pause: { paused: p.paused, by: p.paused ? (by ?? 'machine') : null, since: p.paused ? since : null },
     allowedFolders: folders,
+    approvers,
   };
 }
 
@@ -197,6 +217,8 @@ export function parseSettingsChange(value: unknown): SettingsChange | null {
     }
     case 'pause':
       return typeof value.on === 'boolean' ? { kind: 'pause', on: value.on } : null;
+    case 'removeApprover':
+      return typeof value.id === 'string' && /^[A-Za-z0-9_-]{1,1400}$/.test(value.id) ? { kind: 'removeApprover', id: value.id } : null;
   }
   return null;
 }
@@ -208,5 +230,11 @@ export function parseSettingsOutcome(value: unknown): SettingsOutcome | null {
   if (typeof value.message !== 'string') return null;
   const settings = parseSettingsView(value.settings);
   if (!settings) return null;
-  return { outcome: value.outcome as SettingsOutcome['outcome'], message: value.message.slice(0, MAX_TEXT), settings };
+  const out: SettingsOutcome = { outcome: value.outcome as SettingsOutcome['outcome'], message: value.message.slice(0, MAX_TEXT), settings };
+  if (value.pending !== undefined && value.pending !== null) {
+    const pending = parsePending(value.pending);
+    if (!pending) return null;
+    out.pending = pending;
+  }
+  return out;
 }

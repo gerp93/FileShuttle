@@ -29,7 +29,7 @@ const NEW_CHANNELS = [
   'dialogs:listFolder', 'remote:getSettings', 'remote:setSettings', 'remote:setPassword',
   'hubLink:getState', 'hubLink:connect', 'hubLink:disconnect', 'hubLink:setAllowedFolders', 'hubLink:suggestFolders',
   'hubLink:sendDefinitions', 'hubLink:openHub',
-  'workers:list', 'workers:createPairCode', 'workers:changeSettings', 'workers:remove',
+  'workers:list', 'workers:createPairCode', 'workers:changeSettings', 'workers:listApprovals', 'workers:recentChanges', 'workers:beginPasskey', 'workers:answerApproval', 'workers:remove',
 ];
 
 function makeHandlers(db: Database | null = null) {

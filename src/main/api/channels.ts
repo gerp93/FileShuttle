@@ -49,6 +49,10 @@ export const HTTP_CHANNELS: readonly string[] = [
   'workers:list',
   'workers:createPairCode',
   'workers:changeSettings',
+  'workers:listApprovals',
+  'workers:recentChanges',
+  'workers:beginPasskey',
+  'workers:answerApproval',
   'workers:remove',
   'app:getVersion',
 ];

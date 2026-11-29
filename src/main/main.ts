@@ -336,6 +336,27 @@ function announceDatabaseRecovery(): void {
   });
 }
 
+/** Shows what a waiting request would change, in this app's own words, and lets the person at this computer approve or drop it. */
+async function askApproval(p: { id: string; describe: string; code: string }): Promise<void> {
+  const result = await dialog.showMessageBox({
+    type: 'question',
+    title: 'FileShuttle: approve a change?',
+    message: `Allow this on this computer?
+
+${p.describe}`,
+    detail: `Request code ${p.code}. Approve only if you asked for this change just now.`,
+    buttons: ['Approve', 'Drop the request', 'Leave it'],
+    defaultId: 2,
+    cancelId: 2,
+  });
+  if (result.response === 0) {
+    const outcome = hubLink?.confirmApproval(p.id);
+    if (outcome && outcome.outcome === 'refused') showTrayNotification('FileShuttle', outcome.message);
+  } else if (result.response === 1) {
+    hubLink?.denyApproval(p.id);
+  }
+}
+
 /** The tray menu, rebuilt every few seconds so its first line says what this computer is doing for the hub right now. */
 function buildTrayMenu(): Electron.Menu {
   const state = hubLink?.state() ?? { paired: false, online: false, name: null, hubUrl: null };
@@ -354,6 +375,17 @@ function buildTrayMenu(): Electron.Menu {
       items.push({ label: 'Resume on this computer', click: () => setPause(hubLinkDir(), false, 'machine') });
     } else {
       items.push({ label: 'Pause on this computer', click: () => setPause(hubLinkDir(), true, 'machine') });
+    }
+    // Requests that wait for approval: the person at this computer can confirm or drop them here (the code is the one the hub page shows).
+    const waiting = hubLink?.pendingApprovals() ?? [];
+    if (waiting.length > 0) {
+      items.push({
+        label: `Approvals waiting (${waiting.length})`,
+        submenu: waiting.map((p) => ({
+          label: `${p.describe} [${p.code}]`,
+          click: () => void askApproval(p),
+        })),
+      });
     }
     if (windowHubUrl) {
       items.push({
@@ -494,6 +526,7 @@ function registerIPCHandlers(): void {
     appVersion: app.getVersion(),
     readRunSettings: () => runSettings.read(database),
     onBackgroundRunFinished: (kind, jobId, result) => notifyRunFinished(kind, jobId, result),
+    onWidened: (text) => showTrayNotification('This computer now allows more', text),
     log: logStartupStep,
   });
   // Everything that works the same from the window and from the phone lives in one table

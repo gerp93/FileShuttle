@@ -1,3 +1,4 @@
+import type { ApprovalOp } from './approvals';
 import type { SettingsChange, WorkerSettingsView } from './workerSettings';
 import type {
   FileOutcome,
@@ -22,8 +23,11 @@ import type {
  * Direction is part of the type name: WorkerToHub / HubToWorker.
  */
 
-/** Bumped when a message changes in a way an older side cannot read. 3 added the worker's settings (report and change requests). */
-export const PROTOCOL_VERSION = 3;
+/**
+ * Bumped when a message changes in a way an older side cannot read. 3 added the worker's settings (report and change
+ * requests). 4 added approving a widening with a passkey (the `approval` command, and approvers in the settings report).
+ */
+export const PROTOCOL_VERSION = 4;
 /**
  * The oldest worker the hub still talks to. A version 2 worker works as before but reports no settings, so the hub
  * shows "update this machine" for it and sends it no settings requests.
@@ -31,6 +35,8 @@ export const PROTOCOL_VERSION = 3;
 export const MIN_PROTOCOL_VERSION = 2;
 /** The first protocol version that carries settings. */
 export const SETTINGS_PROTOCOL_VERSION = 3;
+/** The first protocol version that can approve a widening with a passkey. A version 3 worker still refuses a widening. */
+export const APPROVAL_PROTOCOL_VERSION = 4;
 
 /** A worker sends a heartbeat this often. */
 export const HEARTBEAT_INTERVAL_MS = 30_000;
@@ -227,6 +233,17 @@ export interface SettingsChangeCommand {
   change: SettingsChange;
 }
 
+/**
+ * Everything about approving a widening: list the requests that wait, show the worker's recent log, send a passkey
+ * signature for one, deny one, make a new passkey. The worker checks every signature itself; the hub only carries
+ * the bytes. Protocol 4.
+ */
+export interface ApprovalCommand {
+  type: 'approval';
+  requestId: string;
+  request: ApprovalOp;
+}
+
 export type HubCommand =
   | RunNowCommand
   | CancelCommand
@@ -234,7 +251,8 @@ export type HubCommand =
   | UndoCommand
   | ListFolderCommand
   | CheckFolderCommand
-  | SettingsChangeCommand;
+  | SettingsChangeCommand
+  | ApprovalCommand;
 
 /**
  * "I have stored this." Sent after the hub has written a runFinished (id = its runUid) or a
@@ -278,4 +296,5 @@ export const HUB_TO_WORKER_TYPES = [
   'listFolder',
   'checkFolder',
   'settingsChange',
+  'approval',
 ] as const;
