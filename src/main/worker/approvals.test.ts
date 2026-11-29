@@ -158,3 +158,20 @@ describe('passkeys', () => {
     expect(p.view().approvers.map((x) => x.label)).toEqual(['B']);
   });
 });
+
+describe('the live folder check', () => {
+  it('keeps what the worker started with, and follows a change made on the machine itself later', async () => {
+    const { AllowedFolders } = await import('./allowedFolders');
+    const started = [{ path: path.join(root, 'from-env'), mode: 'read-write' as const, deletes: true }];
+    const guard = new AllowedFolders(started);
+    const p = port({ allowedFolders: guard });
+    // The first look must not replace the starting list with whatever the file says (here: a different folder).
+    p.view();
+    expect(guard.list()).toEqual([started[0].path]);
+    // A person at the machine confirms a request from another process: the live check follows.
+    const pending = p.apply(widen).pending!;
+    port().confirmLocal(pending.code);
+    p.view();
+    expect(guard.list()).toContain(widen.path);
+  });
+});

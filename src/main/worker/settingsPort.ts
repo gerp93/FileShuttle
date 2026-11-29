@@ -62,13 +62,18 @@ const EMPTY_VIEW: WorkerSettingsView = { version: 0, name: '', pause: { paused: 
 const RECENT_KINDS = /^\S+ (settings|approved|denied|request|refused)/;
 
 export function createSettingsPort(opts: SettingsPortOptions): SettingsPort {
-  /** The settings version the live folder check was last brought in line with. */
-  let syncedVersion = -1;
+  /**
+   * The settings version the live folder check is in line with. The first look only records it (the folder check the
+   * worker started with is the truth then, whatever the file says); a later, different version means something changed
+   * the settings on the machine itself.
+   */
+  let syncedVersion: number | null = null;
   const view = (): WorkerSettingsView => {
     const v = readView(opts.dataDir, opts.foldersFromEnv);
     // A change made on the machine itself (a person confirmed a request from the command line, or edited the file)
     // reaches the live folder check as soon as the settings are looked at again.
-    if (opts.allowedFolders && v.version !== syncedVersion) {
+    if (syncedVersion === null) syncedVersion = v.version;
+    else if (opts.allowedFolders && v.version !== syncedVersion) {
       opts.allowedFolders.replace(v.allowedFolders);
       syncedVersion = v.version;
     }
