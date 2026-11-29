@@ -13,8 +13,12 @@ The plan:
 - **The hub is the only UI.** Mappings, jobs, schedules, history, undo and every machine's settings are seen and
   changed there.
 - **A worker is just a worker.** It takes job requests from the hub ("copy this here, with these parameters"),
-  runs them inside the folders it allows, and reports back. On Windows it runs in the background with, at most, a
-  tray icon for status, pairing and a pause switch.
+  runs them inside the folders it allows, and reports back. On Windows it runs in the background with a tray icon
+  for status, pairing and a pause switch.
+- **One Windows installer.** It installs the worker (with its tray icon) and pairs it, asking once for the hub
+  address and pairing code. A tick box also installs the **File Shuttle app**: an Electron window you open from the
+  Start menu that just shows the hub's web page, using the same saved hub address. It has no settings, jobs or
+  database of its own. Left unticked, the machine is fully headless: worker plus tray icon.
 - **A worker keeps its own safety net.** Its allowed folders, what it may do in each, its pause switch and its log
   live on the worker, and the worker enforces them itself, whatever the hub asks.
 - **The hub can make a worker safer at any time, but never less safe on its own.** Taking a folder away or making it
@@ -26,7 +30,8 @@ The plan:
 ## Goals
 
 1. One place to look: the hub's web page, on the PC's browser or the phone.
-2. A worker that is boring: no window, no second database of jobs, nothing to keep in sync by hand.
+2. A worker that is boring: no UI of its own, no second database of jobs, nothing to keep in sync by hand. On
+   Windows the installer can also add an app whose window is the hub's page.
 3. Settings that protect a machine stay on that machine. The hub shows them and asks for changes; it does not own them.
 4. A hub that has been broken into can at worst run the jobs a worker already allows, inside the folders and modes it
    already allows. It cannot reach new folders, gain write or delete access, or lift a pause you set on the machine.
@@ -39,7 +44,7 @@ rewrite of the engine (still on the back burner).
 
 | | Hub (the Linux box) | Worker (the PC, or any other machine) |
 |---|---|---|
-| UI | The only one: web page over `tailscale serve` | None. Windows: a tray icon at most |
+| UI | The only one: web page over `tailscale serve` | None of its own. Windows: a tray icon, and if ticked in the installer an app whose window shows the hub's page |
 | Mappings, jobs, schedules | Owns them (its `fileshuttle.db`) | Keeps a read-only copy of its own schedule so it keeps running while the hub is away (as today) |
 | Run history, undo records | Owns them | Writes finished runs to its outbox until the hub acknowledges them (as today) |
 | Moving files | No (except its own in-process worker on the box) | Yes, on its own disks only |
@@ -158,16 +163,18 @@ A well-known library such as `@simplewebauthn/server` does these checks; the cho
 
 ## Pairing a new worker
 
-The PC side has no window, so **the installer pairs it**:
+The worker has no UI of its own, so **the installer pairs it**:
 
 1. On the hub: Settings → Machines → *Pair a Machine*. It shows a code (`XXXX-XXXX`, 10 minutes, one use, as today)
    and the hub's address.
 2. The Windows installer asks for the hub address and the code, and the machine name (the PC's name by default).
 3. It also asks for the first allowed folders and, for each, read-only or read-write and whether deletes are allowed.
    Nothing is allowed by default.
-4. It pairs, stores the token (DPAPI), and offers to register the first approver: Windows Hello on this PC, opened in
-   the browser on the hub page.
-5. The worker starts at login, as your user.
+4. A tick box, **Also install the File Shuttle app**, adds the app window (below). It reads the hub address the
+   worker saved, so the address is typed only once.
+5. It pairs, stores the token (DPAPI), and offers to register the first approver: Windows Hello on this PC, on the
+   hub page (in the app window, or the browser if the app was not ticked).
+6. The worker starts at login, as your user.
 
 Pairing again later (a new hub, a lost token) is done from the tray icon ("Pair with a hub…"), which asks the same
 questions. The existing command stays for machines without an installer or without a desktop:
@@ -194,12 +201,20 @@ told to.
 
 ## The Windows side after the change
 
-- The desktop window, its pages and its own jobs go away. What is left is a background worker with a tray icon:
-  status (connected / waiting for the hub / paused), Pause / Resume, Open File Shuttle (opens the hub page in the
-  browser), Pair with a hub…, Pending approvals (when the pop-up path is on), Open log, Quit.
-- First step: keep Electron as the shell (it already has the tray, notifications and the DPAPI token store), just
-  with no window. A smaller headless Windows worker (the `fileshuttle-server worker` build for Windows already in
-  the TODO) can replace it later without changing anything on the hub.
+One installer, two parts:
+
+- **The worker (always installed)** runs in the background, started at login as your user: the Windows build of
+  `fileshuttle-server worker` (already in the TODO), with a small tray icon. The tray menu has: status (connected /
+  waiting for the hub / paused), Open File Shuttle (the app window if installed, otherwise the hub page in the
+  browser), Pause / Resume, Pair with a hub…, Pending approvals (when the pop-up path is on), Open log, Quit.
+- **The File Shuttle app (optional tick box)** is an installed Electron app (Start menu entry, self-update, as today)
+  whose window is a thin shell that loads the hub's web page, the same page the phone and the browser show. It reads
+  the hub address from the worker's saved settings. It has no settings, mappings, jobs or database of its own; you
+  sign in to the hub there as in a browser. Its old pages (Jobs, Mappings, History, Settings) are removed. If the hub
+  cannot be reached, it says so and offers to retry, instead of falling back to a local UI. Closing it does not stop
+  the worker.
+
+Left unticked, the machine is fully headless: worker plus tray icon, and the hub is opened in the browser.
 
 ## Moving off the old local database and UI
 
@@ -215,7 +230,7 @@ The PC still has its own `fileshuttle.db` from before it was paired, with its ma
    deletes or moves out). A one-time summary shows what was chosen; anything can then be tightened from the hub.
 4. **Retire the old database.** It is renamed to `fileshuttle.db.before-worker` and no longer opened. It is kept, not
    deleted, until you delete it.
-5. **Remove the old UI** in the same release that ships the tray-only worker.
+5. **Remove the old local pages** in the same release that turns the window into the hub's page.
 
 ## What the hub runs on its own box
 
@@ -241,7 +256,12 @@ tighten, and can ask for widening, but the approval still happens on your device
 5. **The very first approver.** Register it in the installer (Windows Hello in the browser), or allow the first
    widening by the PC pop-up only?
 6. **Request lifetime.** Is 5 minutes right for a pending approval?
-7. **Hub sign-in.** The hub's own sign-in is a password today. Passkeys could replace it later; separate from this plan.
+7. **Windows Hello inside the app's window.** Passkeys should work in the Electron window on Windows, but this needs
+   trying on the real PC. If they do not, "Approve with passkey" opens the hub page in the normal browser instead.
+8. **The tray icon without Electron.** A plain Node worker cannot draw a tray icon by itself. It needs a small
+   helper (a tiny native tray program, or a minimal Electron shell for the tray only); which one is chosen when step 5
+   is built.
+9. **Hub sign-in.** The hub's own sign-in is a password today. Passkeys could replace it later; separate from this plan.
 
 ## Rough order of work
 
@@ -254,7 +274,9 @@ Each step is its own PR, with tests, and nothing is installed on the Holocron or
 3. **Widening with approval.** Pending requests, challenges, the Windows Hello / iPhone passkey flow on the hub page,
    approver registration, signature checks on the worker, the after-the-fact notification.
 4. **The PC pop-up**, if open question 1 keeps it.
-5. **Installer pairing.** The Windows installer asks for the hub address, code, name, first folders and first
-   approver; "Pair with a hub…" in the tray.
-6. **Tray-only Windows worker.** Remove the window and its pages, retire the old database as above, ship it.
-7. **Later:** a smaller headless Windows worker; history import; passkey sign-in for the hub.
+5. **Headless Windows worker and installer.** The Windows build of the worker with its tray icon, started at login;
+   the installer asks for the hub address, code, name, first folders and first approver; "Pair with a hub…" in the
+   tray.
+6. **Thin Windows app (the tick box).** The Electron app's window loads the hub's page instead of its own pages,
+   reading the worker's saved hub address, and the old database is retired as above.
+7. **Later:** history import; passkey sign-in for the hub.
