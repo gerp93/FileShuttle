@@ -93,7 +93,7 @@ export class HubLink {
       workerId: paired ? config.workerId : null,
       online: this.transport?.connected ?? false,
       queuedReports: this.outbox?.size ?? (paired ? new Outbox(path.join(this.opts.dataDir, 'outbox')).size : 0),
-      allowedFolders: config.allowedFolders,
+      allowedFolders: config.allowedFolders.map((entry) => entry.path),
       problem: this.lastProblem,
     };
   }

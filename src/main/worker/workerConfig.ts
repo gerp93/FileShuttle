@@ -1,17 +1,24 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isSameFolder } from '../../shared/pathSafety';
 import type { ScheduleSnapshot } from '../../shared/workerProtocol';
+import { legacyFolderEntry, parseFolderEntry, sameFolderEntries, type AllowedFolderEntry } from './folderEntry';
 import type { ScheduleStore } from './workerRuntime';
 
 export class WorkerConfigError extends Error {}
 
-/** What `worker.json` holds. The hub's address and this machine's id come from pairing; the folder list is edited by hand. */
+/**
+ * What `worker.json` holds. The hub's address and this machine's id come from pairing; the folders (each with
+ * its mode and whether deleting is allowed) are this machine's own settings. `settingsVersion` goes up by one on
+ * every change to those settings, so anyone comparing two copies can tell which is newer.
+ */
 export interface WorkerConfigFile {
   hubUrl?: string;
   workerId?: string;
   name?: string;
-  allowedFolders?: string[];
+  settingsVersion?: number;
+  allowedFolders?: AllowedFolderEntry[];
 }
 
 export interface WorkerConfig {
@@ -19,7 +26,9 @@ export interface WorkerConfig {
   hubUrl: string | null;
   workerId: string | null;
   name: string;
-  allowedFolders: string[];
+  /** Version of the settings in `worker.json` (0 when the file has none yet). */
+  settingsVersion: number;
+  allowedFolders: AllowedFolderEntry[];
 }
 
 export const CONFIG_FILE = 'worker.json';
@@ -56,8 +65,42 @@ function readFile(dataDir: string): WorkerConfigFile {
   if (typeof o.hubUrl === 'string') out.hubUrl = o.hubUrl;
   if (typeof o.workerId === 'string') out.workerId = o.workerId;
   if (typeof o.name === 'string') out.name = o.name;
-  if (Array.isArray(o.allowedFolders)) out.allowedFolders = o.allowedFolders.filter((f): f is string => typeof f === 'string');
+  if (typeof o.settingsVersion === 'number' && Number.isInteger(o.settingsVersion) && o.settingsVersion >= 0) out.settingsVersion = o.settingsVersion;
+  if (Array.isArray(o.allowedFolders)) {
+    // A plain path (the older form) keeps full rights; an object says what it allows, and says less when it leaves things out.
+    out.allowedFolders = o.allowedFolders.map(parseFolderEntry).filter((f): f is AllowedFolderEntry => f !== null);
+  }
   return out;
+}
+
+/** Writes `worker.json` in one step (a temporary file, then a rename), readable by this user only. */
+function writeFile(dataDir: string, next: WorkerConfigFile): void {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const file = path.join(dataDir, CONFIG_FILE);
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
+/**
+ * Brings an older `worker.json` up to the current form: folders written as plain paths become entries that say
+ * what they allow (read-write, deletes on: exactly what they could do before, nothing more), and the settings
+ * get a version. The old file is kept beside it once, as `worker.json.before-folder-modes`. Does nothing when
+ * the file is missing, has no plain paths, or cannot be written. Returns true when it rewrote the file.
+ */
+export function upgradeWorkerFile(dataDir: string): boolean {
+  const file = path.join(dataDir, CONFIG_FILE);
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { allowedFolders?: unknown };
+    if (!Array.isArray(raw.allowedFolders) || !raw.allowedFolders.some((f) => typeof f === 'string')) return false;
+    const backup = `${file}.before-folder-modes`;
+    if (!fs.existsSync(backup)) fs.copyFileSync(file, backup);
+    const current = readFile(dataDir);
+    writeFile(dataDir, { ...current, settingsVersion: (current.settingsVersion ?? 0) + 1, allowedFolders: current.allowedFolders ?? [] });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Splits FILESHUTTLE_WORKER_ALLOWED_FOLDERS: ":" on Linux/macOS, ";" on Windows (the platform's PATH separator). */
@@ -76,6 +119,7 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
   const dataDirText = env.FILESHUTTLE_WORKER_DATA_DIR?.trim();
   const dataDir = dataDirText ? dataDirText : defaultWorkerDataDir(env);
   if (!path.isAbsolute(dataDir)) throw new WorkerConfigError(`FILESHUTTLE_WORKER_DATA_DIR must be an absolute path (got "${dataDir}").`);
+  upgradeWorkerFile(dataDir);
   const file = readFile(dataDir);
   const folderEnv = env.FILESHUTTLE_WORKER_ALLOWED_FOLDERS;
   return {
@@ -83,19 +127,16 @@ export function loadWorkerConfig(env: NodeJS.ProcessEnv = process.env): WorkerCo
     hubUrl: env.FILESHUTTLE_WORKER_HUB?.trim() || file.hubUrl || null,
     workerId: file.workerId ?? null,
     name: env.FILESHUTTLE_WORKER_NAME?.trim() || file.name || os.hostname(),
-    allowedFolders: folderEnv !== undefined ? splitFolderList(folderEnv) : (file.allowedFolders ?? []),
+    settingsVersion: file.settingsVersion ?? 0,
+    // The environment variable lists plain paths, which keep full rights (as before folders had modes).
+    allowedFolders: folderEnv !== undefined ? splitFolderList(folderEnv).map(legacyFolderEntry) : (file.allowedFolders ?? []),
   };
 }
 
-/** Saves what pairing learned, keeping the allowed folders already written by hand. */
+/** Saves what pairing learned, keeping the allowed folders (and their version) as they are. */
 export function savePairing(dataDir: string, pairing: { hubUrl: string; workerId: string; name: string }): void {
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const existing = readFile(dataDir);
-  const next: WorkerConfigFile = { ...existing, ...pairing, allowedFolders: existing.allowedFolders ?? [] };
-  const file = path.join(dataDir, CONFIG_FILE);
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+  writeFile(dataDir, { ...existing, ...pairing, allowedFolders: existing.allowedFolders ?? [] });
 }
 
 /** The worker's copy of the schedule. A plain file in the data folder; the hub's copy is the truth. */
@@ -120,15 +161,30 @@ export function createScheduleStore(dataDir: string): ScheduleStore {
   };
 }
 
-/** Saves the folders this machine allows, keeping the rest of the file. */
-export function saveAllowedFolders(dataDir: string, folders: readonly string[]): void {
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const next: WorkerConfigFile = { ...readFile(dataDir), allowedFolders: [...folders] };
-  const file = path.join(dataDir, CONFIG_FILE);
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}
-`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+/**
+ * Saves the folders this machine allows, keeping the rest of the file. A plain path that is already in the list
+ * keeps the rights it has; a new plain path gets the rights plain paths always had (read-write, deletes on), which
+ * is what the older settings page offers. Anything else is an entry saying what it allows. The version goes up
+ * by one only when the list really changed. Returns the settings version now in the file.
+ */
+export function saveAllowedFolders(dataDir: string, folders: readonly (string | AllowedFolderEntry)[]): number {
+  const existing = readFile(dataDir);
+  const before = existing.allowedFolders ?? [];
+  const next: AllowedFolderEntry[] = [];
+  for (const folder of folders) {
+    let entry: AllowedFolderEntry | null;
+    if (typeof folder === 'string') {
+      const text = parseFolderEntry(folder);
+      entry = text ? (before.find((e) => isSameFolder(e.path, text.path)) ?? text) : null;
+    } else {
+      entry = parseFolderEntry(folder);
+    }
+    if (entry && !next.some((e) => isSameFolder(e.path, entry.path))) next.push(entry);
+  }
+  const version = existing.settingsVersion ?? 0;
+  if (existing.allowedFolders !== undefined && sameFolderEntries(before, next)) return version;
+  writeFile(dataDir, { ...existing, settingsVersion: version + 1, allowedFolders: next });
+  return version + 1;
 }
 
 /** Forgets the pairing (hub address and machine id), keeping the allowed folders the person chose. */
@@ -136,10 +192,5 @@ export function clearPairing(dataDir: string): void {
   const { hubUrl: _hubUrl, workerId: _workerId, ...rest } = readFile(dataDir);
   void _hubUrl;
   void _workerId;
-  const file = path.join(dataDir, CONFIG_FILE);
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(rest, null, 2)}
-`, { mode: 0o600 });
-  fs.renameSync(temp, file);
+  writeFile(dataDir, rest);
 }

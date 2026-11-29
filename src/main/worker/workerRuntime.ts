@@ -232,7 +232,8 @@ export class WorkerRuntime implements JobSource {
         const unzipLimits = this.opts.readRunSettings().unzipLimits;
         const steps = [];
         for (const config of command.configs) {
-          const refused = await this.opts.allowedFolders?.problemWithMapping(config);
+          // A preview changes nothing, so it only needs to read both folders.
+          const refused = await this.opts.allowedFolders?.problemWithMapping(config, 'preview');
           if (refused) throw new Error(refused);
           steps.push(await previewMapping(config, { unzipLimits }));
         }
