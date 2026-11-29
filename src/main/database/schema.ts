@@ -716,6 +716,11 @@ function initSchema(db: Database): void {
   // Must stay last: it rebuilds mappings, jobs and run_history, copying the columns every step above added.
   step('workers: worker_id, run_uid, indexes', () => migrateToWorkers(db));
   step('remote workers: columns, pairing codes, queued runs', () => migrateToRemoteWorkers(db));
+  // Plain additions, safe after the rebuild above: the last settings report each worker sent (protocol 3).
+  step('worker settings: last report', () => {
+    addColumnIfMissing(db, 'workers', 'settings_json', 'settings_json TEXT');
+    addColumnIfMissing(db, 'workers', 'settings_reported_at', 'settings_reported_at TEXT');
+  });
 }
 
 /**

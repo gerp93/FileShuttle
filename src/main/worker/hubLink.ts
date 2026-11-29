@@ -16,6 +16,7 @@ import {
   WorkerConfig,
 } from './workerConfig';
 import { WorkerLog } from './workerLog';
+import { createSettingsPort } from './settingsPort';
 import { WorkerRuntime } from './workerRuntime';
 import type { RunSettings } from '../settings/appSettings';
 
@@ -120,6 +121,7 @@ export class HubLink {
     this.lastProblem = null;
 
     const allowed = new AllowedFolders(config.allowedFolders);
+    const workerLog = new WorkerLog(config.dataDir);
     if (allowed.isEmpty) {
       this.lastProblem = 'No folders are allowed on this computer yet, so it refuses every folder. Allow the folders your jobs use.';
     }
@@ -143,7 +145,8 @@ export class HubLink {
       readRunSettings: this.opts.readRunSettings,
       allowedFolders: allowed,
       pause: createPauseReader(config.dataDir),
-      log: new WorkerLog(config.dataDir),
+      log: workerLog,
+      settings: createSettingsPort({ dataDir: config.dataDir, log: workerLog, allowedFolders: allowed }),
       outbox,
       scheduleStore: createScheduleStore(config.dataDir),
       heartbeat: this.opts.heartbeat ?? true,

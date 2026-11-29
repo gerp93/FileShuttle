@@ -183,6 +183,7 @@ export function createWebApi(): FileShuttleAPI {
     workers: {
       list: () => rpc('workers:list'),
       createPairCode: () => rpc('workers:createPairCode'),
+      changeSettings: (workerId, change) => rpc('workers:changeSettings', workerId, change),
       remove: (workerId) => rpc('workers:remove', workerId),
     },
     hubLink: {

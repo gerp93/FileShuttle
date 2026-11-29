@@ -10,6 +10,7 @@ import { Outbox } from '../main/worker/outbox';
 import { createTokenStore, TokenStore } from '../main/worker/tokenStore';
 import { WorkerConfig, WorkerConfigError, createPauseReader, createScheduleStore, savePairing } from '../main/worker/workerConfig';
 import { WorkerLog } from '../main/worker/workerLog';
+import { createSettingsPort } from '../main/worker/settingsPort';
 import { WorkerRuntime } from '../main/worker/workerRuntime';
 import { APP_VERSION } from './config';
 
@@ -98,6 +99,12 @@ export async function startWorker(
     allowedFolders,
     pause: createPauseReader(config.dataDir),
     log: workerLog,
+    settings: createSettingsPort({
+      dataDir: config.dataDir,
+      log: workerLog,
+      allowedFolders,
+      foldersFromEnv: process.env.FILESHUTTLE_WORKER_ALLOWED_FOLDERS,
+    }),
     outbox: new Outbox(path.join(config.dataDir, 'outbox')),
     scheduleStore: createScheduleStore(config.dataDir),
     heartbeat: deps.heartbeat ?? true,

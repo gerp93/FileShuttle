@@ -29,10 +29,18 @@ export type Need = 'read' | 'write' | 'delete';
  * guessed at. On Windows the comparison ignores case.
  */
 export class AllowedFolders {
-  private readonly entries: AllowedFolderEntry[];
+  private entries: AllowedFolderEntry[] = [];
 
   /** Plain strings are the older form of the list and keep full rights (see `legacyFolderEntry`). */
   constructor(folders: readonly (string | AllowedFolderEntry)[]) {
+    this.replace(folders);
+  }
+
+  /**
+   * Swaps in a new list of folders. The executor holds this same object, so a change the worker accepted
+   * (a folder taken away, a folder made read-only) holds from the very next path it checks.
+   */
+  replace(folders: readonly (string | AllowedFolderEntry)[]): void {
     this.entries = folders
       .map((f) => (typeof f === 'string' ? legacyFolderEntry(f) : { ...f, path: cleanFolderInput(f.path) }))
       .filter((entry) => entry.path.length > 0 && path.isAbsolute(entry.path))

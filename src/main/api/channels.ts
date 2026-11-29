@@ -48,6 +48,7 @@ export const HTTP_CHANNELS: readonly string[] = [
   'dialogs:listFolder',
   'workers:list',
   'workers:createPairCode',
+  'workers:changeSettings',
   'workers:remove',
   'app:getVersion',
 ];

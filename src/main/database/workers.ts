@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import * as os from 'os';
 import { Database, transaction } from './sqlite';
 import { queryAll, queryOne, run, toInt } from './dbHelpers';
+import { parseSettingsView, type WorkerSettingsView } from '../../shared/workerSettings';
 
 /**
  * A worker is a machine that actually moves files. The `local` worker runs inside the same
@@ -176,6 +177,28 @@ export function recordWorkerHello(
 
 export function touchWorker(db: Database, workerId: string, whenIso: string): void {
   run(db, 'UPDATE workers SET last_seen_at = ? WHERE id = ?', [whenIso, workerId]);
+}
+
+/**
+ * Keeps the last settings a worker reported, with when. The hub never treats this as the truth (the worker's own
+ * file is); it is what the hub page shows, with the time, while the machine is away.
+ */
+export function saveWorkerSettings(db: Database, workerId: string, settings: WorkerSettingsView, whenIso: string): void {
+  run(db, 'UPDATE workers SET settings_json = ?, settings_reported_at = ? WHERE id = ?', [JSON.stringify(settings), whenIso, workerId]);
+}
+
+/** The last reported settings and when they were reported; null for a worker that has not reported any. */
+export function getWorkerSettings(db: Database, workerId: string): { settings: WorkerSettingsView; reportedAt: string } | null {
+  const row = queryOne(db, 'SELECT settings_json, settings_reported_at FROM workers WHERE id = ?', [workerId]);
+  if (!row?.settings_json || !row.settings_reported_at) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(String(row.settings_json));
+  } catch {
+    return null;
+  }
+  const settings = parseSettingsView(parsed);
+  return settings ? { settings, reportedAt: String(row.settings_reported_at) } : null;
 }
 
 /** Which worker a mapping or job belongs to; null when it does not exist. */

@@ -1,5 +1,5 @@
 import type { Database } from '../database/sqlite';
-import { HubToWorker, PROTOCOL_VERSION, WORKER_OFFLINE_AFTER_MS, WORKER_TO_HUB_TYPES, WorkerToHub } from '../../shared/workerProtocol';
+import { HubToWorker, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WORKER_OFFLINE_AFTER_MS, WORKER_TO_HUB_TYPES, WorkerToHub } from '../../shared/workerProtocol';
 import type { WebSocketConnection } from '../net/webSocket';
 import type { Hub, HubEndpoint } from './hub';
 import { BAD_CODE_MESSAGE, redeemPairingCode, verifyWorkerToken } from './pairing';
@@ -205,11 +205,12 @@ export class WorkerGateway {
       connection.close(CLOSE_NOT_ACCEPTED, NOT_ACCEPTED_MESSAGE);
       return null;
     }
-    if (parsed.protocolVersion !== PROTOCOL_VERSION) {
-      const older = (parsed.protocolVersion as number) < PROTOCOL_VERSION ? 'the worker' : 'the hub';
+    const version = parsed.protocolVersion as number;
+    if (version < MIN_PROTOCOL_VERSION || version > PROTOCOL_VERSION) {
+      const older = version < PROTOCOL_VERSION ? 'the worker' : 'the hub';
       connection.close(
         CLOSE_PROTOCOL,
-        `This worker speaks protocol ${parsed.protocolVersion} and the hub speaks ${PROTOCOL_VERSION}. Update ${older} so both run the same version.`
+        `This worker speaks protocol ${version} and the hub speaks ${PROTOCOL_VERSION}${MIN_PROTOCOL_VERSION < PROTOCOL_VERSION ? ` (it also accepts ${MIN_PROTOCOL_VERSION})` : ''}. Update ${older} so both run the same version.`
       );
       return null;
     }

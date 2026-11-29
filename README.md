@@ -209,6 +209,19 @@ and web UI, the worker moves files on its own disks.
    folder (one line per command received, change to its settings, refusal and
    finished run; rotated at 1 MB, three old files kept); `worker log -n 40` prints
    the end of it. The machine's file is the record, whatever the hub shows.
+6. **Seen and changed from the hub (protocol 3).** A worker reports its own settings
+   (folders with their rights, the pause, a settings version) to the hub right after
+   it connects and whenever they change; the hub keeps the last copy and shows it,
+   with when it was reported, under **Settings → Machines** for each machine. The
+   page can ask a worker to *tighten*: remove a folder, make it read-only, turn
+   deletes off, pause (and resume a pause the hub itself set). The worker sorts every
+   request itself, from what it would do to its own settings, and applies a tightening
+   at once (written, logged, enforced from the next file). Anything that would give
+   it more access (a new folder, write or delete rights, lifting a pause set on the
+   machine) is refused, so a hub that was broken into cannot widen a worker; that is
+   done on the machine. A folder list given by `FILESHUTTLE_WORKER_ALLOWED_FOLDERS`
+   cannot be changed from the hub. A hub still accepts protocol 2 workers (the
+   version before this); they report no settings and the page says to update them.
 
 Settings (environment, then `worker.json` in the data folder; default
 `~/.local/share/fileshuttle-worker`, `%LOCALAPPDATA%\FileShuttleWorker` on Windows):

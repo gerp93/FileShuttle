@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { PairCodeInfo, WorkerInfo } from '../../shared/types';
 import { errorMessage } from '../utils/errors';
 import { isWebMode } from '../utils/platform';
+import MachineSettings from './MachineSettings';
 
 const REFRESH_MS = 10_000;
 
@@ -91,7 +92,8 @@ export default function MachinesSection() {
       </p>
 
       {machines?.map((m) => (
-        <div key={m.id} className="remote-form">
+        <Fragment key={m.id}>
+        <div className="remote-form">
           <span>
             {m.name}{' '}
             <span className="muted">
@@ -106,6 +108,8 @@ export default function MachinesSection() {
             <button className="outline" onClick={() => setConfirmRemove(m)}>Remove</button>
           )}
         </div>
+        {m.kind === 'remote' && <MachineSettings machine={m} onChanged={reload} />}
+        </Fragment>
       ))}
 
       <button className="outline" onClick={() => void makeCode()}>Pair a Machine</button>
