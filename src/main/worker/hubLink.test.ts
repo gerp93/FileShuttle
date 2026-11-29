@@ -183,6 +183,27 @@ describe('the desktop app as a worker for a hub', () => {
     await until(() => hub!.hub.isOnline(state.workerId!), 'the PC to come back');
   });
 
+  it('pairs again without ever being unpaired: a bad code changes nothing, a good one swaps the pairing', async () => {
+    const link = newLink();
+    const first = await link.connect({ hubUrl: hubUrl(), code: createPairingCode(hub!.db).code, name: 'PC one' });
+    await until(() => hub!.hub.isOnline(first.workerId!), 'the PC to be online');
+    const tokenBefore = await createTokenStore(path.join(root, 'pc-link')).load();
+    await link.setAllowedFolders([path.join(root, 'kept')]);
+
+    await expect(link.pairAgain({ hubUrl: hubUrl(), code: 'ABCD-2345' })).rejects.toThrow(/code/i);
+    await expect(link.pairAgain({ hubUrl: 'http://holocron:8765', code: 'ABCD-2345' })).rejects.toThrow(/https/);
+    expect(link.state()).toMatchObject({ paired: true, workerId: first.workerId, name: 'PC one' });
+    expect(await createTokenStore(path.join(root, 'pc-link')).load()).toBe(tokenBefore);
+    expect(link.isRunning()).toBe(true);
+
+    const second = await link.pairAgain({ hubUrl: hubUrl(), code: createPairingCode(hub!.db).code, name: 'PC two' });
+    expect(second).toMatchObject({ paired: true, name: 'PC two' });
+    expect(second.workerId).not.toBe(first.workerId);
+    expect(await createTokenStore(path.join(root, 'pc-link')).load()).not.toBe(tokenBefore);
+    expect(link.state().allowedFolders).toEqual([path.join(root, 'kept')]);
+    await until(() => hub!.hub.isOnline(second.workerId!), 'the new pairing to be online');
+  });
+
   it('does not send anything when it is not connected', async () => {
     await expect(newLink().sendDefinitions({ mappings: [], jobs: [] })).rejects.toThrow(/not connected/);
   });

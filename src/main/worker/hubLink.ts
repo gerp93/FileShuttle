@@ -223,6 +223,37 @@ export class HubLink {
   }
 
   /**
+   * Pairs with a hub when this computer already has a pairing (a new hub, a lost token) without ever leaving it unpaired:
+   * the code is traded first, and only when the hub accepts it does the worker stop, swap the token and the pairing, drop
+   * what belonged to the old hub (its schedule and unreported results) and start again. If anything fails before that,
+   * the working pairing is untouched. The allowed folders and the machine's own settings stay as they are.
+   */
+  async pairAgain(input: { hubUrl: string; code: string; name?: string }): Promise<HubLinkState> {
+    if (!this.isPaired()) return this.connect(input);
+    const config = this.config();
+    const hubUrl = validateHubUrl(input.hubUrl);
+    const code = input.code.trim();
+    if (!code) throw new HubLinkError('Enter the pairing code from the hub.');
+    const result: PairResult = await pairWithHub({
+      hubUrl,
+      code,
+      name: input.name?.trim() || config.name,
+      platform: this.opts.platform ?? process.platform,
+      fetchImpl: this.opts.fetchImpl,
+    });
+    // The new hub said yes: from here on swap, as quickly as possible.
+    this.stop();
+    await this.tokens.save(result.token);
+    savePairing(config.dataDir, { hubUrl, workerId: result.workerId, name: result.name });
+    for (const entry of ['schedule.json', 'outbox']) {
+      fs.rmSync(path.join(this.opts.dataDir, entry), { recursive: true, force: true });
+    }
+    this.lastProblem = null;
+    await this.start();
+    return this.state();
+  }
+
+  /**
    * Leaves the hub: stops, forgets the token, the schedule and anything still waiting to be reported. The machine
    * stays on the hub (remove it there); this app goes back to running its own jobs.
    */
