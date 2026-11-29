@@ -1,6 +1,7 @@
 import { FormEvent, ReactNode, useCallback, useEffect, useState } from 'react';
 import logo from '../assets/logo.png';
 import { errorMessage } from '../utils/errors';
+import PasswordField from './PasswordField';
 import { isWebMode } from '../utils/platform';
 import { applyThemeFromFletId, DEFAULT_THEME_ID } from '../utils/themes';
 import { SIGN_IN_REQUIRED, UNAUTHORIZED_EVENT, webLogin } from '../webApi';
@@ -85,13 +86,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
           <form onSubmit={(e) => void submit(e)}>
             <label className="field">
               Password
-              <input
-                type="password"
-                autoComplete="current-password"
-                autoFocus
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
+              <PasswordField value={password} onChange={setPassword} autoFocus />
             </label>
             {error && <p className="error-text">{error}</p>}
             <button className="primary" type="submit" disabled={busy || !password} style={{ marginTop: 12 }}>
