@@ -107,3 +107,108 @@ describe('AllowedFolders', () => {
     expect(refused.error).toMatch(/outside/);
   });
 });
+
+describe('what each folder allows', () => {
+  const readOnly = (p: string) => ({ path: p, mode: 'read' as const, deletes: false });
+  const writable = (p: string, deletes = false) => ({ path: p, mode: 'read-write' as const, deletes });
+  const outcome = (s: string | null, d: string | null, kind: 'moved' | 'copied' | 'zipped' | 'extracted' | 'deleted') => ({
+    sourcePath: s ?? '',
+    destPath: d,
+    outcome: kind,
+    reason: null,
+    sizeBytes: 1,
+  });
+
+  it('a plain path keeps full rights, so an older setup does not stop working', async () => {
+    const guard = new AllowedFolders([allowed]);
+    expect(guard.rules()).toEqual([{ path: allowed, mode: 'read-write', deletes: true }]);
+    expect(await guard.problemWith(allowed, 'delete')).toBeNull();
+  });
+
+  it('a read-only folder can be read, listed and checked, but nothing may be written or removed in it', async () => {
+    const guard = new AllowedFolders([readOnly(allowed)]);
+    const file = path.join(allowed, 'f.txt');
+    expect(await guard.problemWith(file, 'read')).toBeNull();
+    expect(await guard.problemWith(file, 'write')).toMatch(/reading only/);
+    expect(await guard.problemWith(file, 'delete')).toMatch(/reading only/);
+    expect(await guard.checkOrRefuse(file)).toBeNull();
+  });
+
+  it('a read-write folder with deletes off refuses a delete but not a write', async () => {
+    const guard = new AllowedFolders([writable(allowed)]);
+    const file = path.join(allowed, 'f.txt');
+    expect(await guard.problemWith(file, 'write')).toBeNull();
+    expect(await guard.problemWith(file, 'delete')).toMatch(/deleting files .* is switched off/);
+  });
+
+  it('deletes only count in a read-write folder, however the entry is written', async () => {
+    const guard = new AllowedFolders([{ path: allowed, mode: 'read', deletes: true }]);
+    expect(guard.rules()).toEqual([{ path: allowed, mode: 'read', deletes: false }]);
+    expect(await guard.problemWith(allowed, 'delete')).toMatch(/reading only/);
+  });
+
+  it('the innermost listed folder decides, so a read-only folder can be carved out of a writable one', async () => {
+    const inner = path.join(allowed, 'archive');
+    fs.mkdirSync(inner);
+    const guard = new AllowedFolders([writable(allowed, true), readOnly(inner)]);
+    expect(await guard.problemWith(path.join(allowed, 'x'), 'delete')).toBeNull();
+    expect(await guard.problemWith(path.join(inner, 'x'), 'write')).toMatch(/reading only/);
+    expect(await guard.problemWith(path.join(inner, 'x'), 'read')).toBeNull();
+    // The order they are listed in makes no difference.
+    const flipped = new AllowedFolders([readOnly(inner), writable(allowed, true)]);
+    expect(await flipped.problemWith(path.join(inner, 'x'), 'write')).toMatch(/reading only/);
+  });
+
+  it('a run needs, per action, what the action does to each folder', async () => {
+    const src = path.join(allowed, 'in');
+    const dst = path.join(outside, 'out');
+    const base = { sourcePath: src, destPath: dst };
+    const guard = (srcRule: ReturnType<typeof writable>, dstRule: ReturnType<typeof writable>) => new AllowedFolders([srcRule, dstRule]);
+    const srcRo = readOnly(allowed);
+    const srcRw = writable(allowed);
+    const srcDel = writable(allowed, true);
+    const dstRo = readOnly(outside);
+    const dstRw = writable(outside);
+
+    // copy and zip: read the source, write the destination
+    for (const actionType of ['copy', 'zip'] as const) {
+      expect(await guard(srcRo, dstRw).problemWithMapping({ ...base, actionType }), actionType).toBeNull();
+      expect(await guard(srcRo, dstRo).problemWithMapping({ ...base, actionType }), actionType).toMatch(/reading only/);
+    }
+    // move and unzip: the source loses files, so deletes must be on there; the destination is written
+    for (const actionType of ['move', 'unzip'] as const) {
+      expect(await guard(srcRo, dstRw).problemWithMapping({ ...base, actionType }), actionType).toMatch(/reading only/);
+      expect(await guard(srcRw, dstRw).problemWithMapping({ ...base, actionType }), actionType).toMatch(/switched off/);
+      expect(await guard(srcDel, dstRo).problemWithMapping({ ...base, actionType }), actionType).toMatch(/reading only/);
+      expect(await guard(srcDel, dstRw).problemWithMapping({ ...base, actionType }), actionType).toBeNull();
+    }
+    // delete: only the source, and it needs deletes
+    expect(await new AllowedFolders([srcRw]).problemWithMapping({ ...base, actionType: 'delete' })).toMatch(/switched off/);
+    expect(await new AllowedFolders([srcDel]).problemWithMapping({ ...base, actionType: 'delete' })).toBeNull();
+  });
+
+  it('a preview changes nothing, so reading both folders is enough', async () => {
+    const guard = new AllowedFolders([readOnly(allowed), readOnly(outside)]);
+    const config = { sourcePath: path.join(allowed, 'in'), destPath: path.join(outside, 'out'), actionType: 'move' as const };
+    expect(await guard.problemWithMapping(config)).toMatch(/reading only/);
+    expect(await guard.problemWithMapping(config, 'preview')).toBeNull();
+  });
+
+  it('an undo needs to write what it puts back and delete what the run made', async () => {
+    const a = path.join(allowed, 'a');
+    const b = path.join(outside, 'b');
+    const bothDel = new AllowedFolders([writable(allowed, true), writable(outside, true)]);
+    const destNoDel = new AllowedFolders([writable(allowed, true), writable(outside)]);
+    const srcReadOnly = new AllowedFolders([readOnly(allowed), writable(outside, true)]);
+    // moved: back to the old source (write), out of the destination (delete)
+    expect(await bothDel.problemWithOutcomes([outcome(a, b, 'moved')])).toBeNull();
+    expect(await destNoDel.problemWithOutcomes([outcome(a, b, 'moved')])).toMatch(/switched off/);
+    expect(await srcReadOnly.problemWithOutcomes([outcome(a, b, 'moved')])).toMatch(/reading only/);
+    // copied and zipped: only the copy or archive at the destination is removed
+    expect(await srcReadOnly.problemWithOutcomes([outcome(a, b, 'copied')])).toBeNull();
+    expect(await destNoDel.problemWithOutcomes([outcome(a, b, 'zipped')])).toMatch(/switched off/);
+    // deleted: the file is restored into its old folder (write)
+    expect(await srcReadOnly.problemWithOutcomes([outcome(a, null, 'deleted')])).toMatch(/reading only/);
+    expect(await bothDel.problemWithOutcomes([outcome(a, null, 'deleted')])).toBeNull();
+  });
+});

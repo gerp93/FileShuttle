@@ -183,6 +183,19 @@ and web UI, the worker moves files on its own disks.
    `FILESHUTTLE_WORKER_ALLOWED_FOLDERS="/srv/inbox:/mnt/data"` (`;` on Windows), or
    `"allowedFolders": [...]` in `worker.json`. Symlinks are resolved first and
    Windows compares case-insensitively.
+
+   Each folder also says what is allowed in it. In `worker.json` an entry is
+   `{ "path": "D:\\Inbox", "mode": "read-write", "deletes": false }`:
+   `mode` is `"read"` (the folder can be a source for a copy or a zip and be
+   browsed, nothing in it changes) or `"read-write"` (files may also be written
+   into it), and `deletes` (only with `"read-write"`, off unless you switch it on)
+   lets files leave the folder: a delete, a move out, an unzip that consumes its
+   zip, an undo that removes a copy. An entry that leaves `mode` or `deletes` out
+   gets the lesser one. When listed folders sit inside each other the innermost
+   decides, so a read-only folder can be carved out of a writable one. A plain
+   path (the older form, and the environment variable) keeps full rights, exactly
+   what it could do before; the worker rewrites an older file once, keeps a copy as
+   `worker.json.before-folder-modes`, and counts every change in `settingsVersion`.
 4. **Run it:** `fileshuttle-server worker`. It connects to `wss://<hub>/api/workers/ws`,
    keeps a local copy of its schedule (so it keeps running while the hub is away),
    reconnects with a back-off up to 60 s, and sends a heartbeat every 30 s.

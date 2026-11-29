@@ -168,7 +168,7 @@ describe('worker config', () => {
     const dir = path.join(root, 'cfg');
     savePairing(dir, { hubUrl: 'https://hub.example.ts.net', workerId: 'w1', name: 'Garage' });
     fs.writeFileSync(path.join(dir, 'worker.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(dir, 'worker.json'), 'utf8')), allowedFolders: ['/srv/a'] }));
-    expect(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dir })).toMatchObject({ hubUrl: 'https://hub.example.ts.net', workerId: 'w1', name: 'Garage', allowedFolders: ['/srv/a'] });
+    expect(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dir })).toMatchObject({ hubUrl: 'https://hub.example.ts.net', workerId: 'w1', name: 'Garage', allowedFolders: [{ path: '/srv/a', mode: 'read-write', deletes: true }] });
     const env = loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dir, FILESHUTTLE_WORKER_NAME: 'Other', FILESHUTTLE_WORKER_HUB: 'https://x.example', FILESHUTTLE_WORKER_ALLOWED_FOLDERS: '' });
     expect(env).toMatchObject({ name: 'Other', hubUrl: 'https://x.example', allowedFolders: [] });
     expect(splitFolderList('/a:/b::/c ', ':')).toEqual(['/a', '/b', '/c']);
@@ -181,7 +181,7 @@ describe('worker config', () => {
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'worker.json'), JSON.stringify({ allowedFolders: ['/keep'] }));
     savePairing(dir, { hubUrl: 'https://h.example', workerId: 'w', name: 'n' });
-    expect(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dir }).allowedFolders).toEqual(['/keep']);
+    expect(loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: dir }).allowedFolders).toEqual([{ path: '/keep', mode: 'read-write', deletes: true }]);
   });
 
   it('keeps a schedule copy that survives a restart', () => {
