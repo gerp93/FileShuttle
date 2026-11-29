@@ -71,6 +71,8 @@ export function setupApplicationMenu(): void {
             { type: 'separator' as const },
           ]
         : []),
+      // A window onto the hub needs a way to load the page again (the dev-only reload above is not in a packaged build).
+      ...(app.isPackaged ? [{ label: 'Reload', accelerator: 'CmdOrCtrl+R', click: () => focusedWindow()?.webContents.reload() }, { type: 'separator' as const }] : []),
       ...ZOOM_IN_ITEMS,
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => zoomOut() },
       { label: 'Zoom Out', accelerator: 'CmdOrCtrl+numsub', visible: false, click: () => zoomOut() },

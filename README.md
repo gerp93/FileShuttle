@@ -262,6 +262,14 @@ The desktop app can be the worker too, so a hub on a house server runs the jobs 
 
 Closing the window keeps the worker running in the tray, like the app's own schedules.
 
+**Once this computer is connected, the app's window is the hub's page.** It opens the hub's own web page (the same page
+a phone or browser shows, and you sign in there), not this app's old Jobs, Mappings, History and Settings screens, and
+that page gets none of the app's own access to this computer. If the hub does not answer, the window says so and
+retries (every 15 seconds, or *Try again*) instead of showing a local copy. The tray icon's first line says what this
+computer is doing (connected, waiting for the hub, paused); its menu can open the hub in the browser and pause or resume
+this computer (a pause set here can only be lifted here). To get the old screens back (to *Disconnect*, for instance),
+choose *Open the old local screens* in the tray menu, or start the app with `--local-ui`.
+
 Build it with `npm run build:server` (one file, `dist/server/fileshuttle-server.cjs`,
 no `electron` in its imports; a test enforces that).
 

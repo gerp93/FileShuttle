@@ -30,6 +30,8 @@ import { InProcessSystem, startInProcessWorker } from './worker/inProcess';
 import { runSettings } from './settings/appSettings';
 import { getLocalWorkerId } from './database/workers';
 import { HubLink } from './worker/hubLink';
+import { hubAddress, staysInWindow, trayStatus, unreachablePage } from './hubWindow';
+import { readPause, setPause } from './worker/workerConfig';
 import { HubLinkState, RemoteSettingsInput, RunResult, UpdateCheckResult } from '../shared/types';
 
 pinUserDataPath();
@@ -54,6 +56,13 @@ let retention: RetentionService | null = null;
 let remote: RemoteController | null = null;
 let announcedBackground = false;
 let isQuitting = false;
+// When this computer works for a hub the window is only a window onto the hub's own page (src/main/hubWindow.ts):
+// no local screens, and none of this app's preload API for the remote page. `--local-ui` (or the tray's
+// "old local screens" item) opens the old screens instead, for a computer that needs them.
+let forceLocalUi = process.argv.includes('--local-ui');
+/** The hub address the current window shows, or null when it shows the local screens. */
+let windowHubUrl: string | null = null;
+const hubLinkDir = (): string => path.join(getUserDataDir(), 'hub-link');
 // Guards against a real race: if a second launch attempt's 'second-instance'
 // event lands while this process is still awaiting initDatabase() (loading
 // the database takes a moment), showWindow() would see mainWindow
@@ -116,7 +125,16 @@ function showStartupError(win: BrowserWindow, error: string): void {
   win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 }
 
+/** Shows the hub's page in the window. If the hub does not answer, the window says so and offers a retry. */
+function loadHubContent(win: BrowserWindow, hubUrl: string): void {
+  void win.loadURL(hubUrl).catch(() => undefined); // a failure is shown by the did-fail-load handler
+}
+
 function loadAppContent(win: BrowserWindow): void {
+  if (windowHubUrl) {
+    loadHubContent(win, windowHubUrl);
+    return;
+  }
   if (!app.isPackaged) {
     win.loadURL('http://localhost:5173');
   } else {
@@ -125,6 +143,8 @@ function loadAppContent(win: BrowserWindow): void {
 }
 
 function createWindow(startHidden = false): void {
+  const hubUrl = forceLocalUi ? null : hubAddress(hubLinkDir());
+  windowHubUrl = hubUrl;
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 750,
@@ -132,13 +152,13 @@ function createWindow(startHidden = false): void {
     minHeight: 600,
     show: !startHidden,
     icon: path.join(__dirname, '../../../assets/icon.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      nodeIntegration: false,
-      contextIsolation: true,
-    },
+    // The hub's page is remote content: it gets no preload (this app's API stays out of its reach) and a sandbox.
+    webPreferences: hubUrl
+      ? { nodeIntegration: false, contextIsolation: true, sandbox: true }
+      : { preload: path.join(__dirname, 'preload.js'), nodeIntegration: false, contextIsolation: true },
     backgroundColor: '#0d47a1',
   });
+  if (hubUrl) guardHubWindow(mainWindow, hubUrl);
 
   // appInitialized is only true once the backend (db, IPC handlers) is fully
   // ready -- which only happens for a window created *after* startup already
@@ -157,7 +177,9 @@ function createWindow(startHidden = false): void {
       if (!announcedBackground) {
         showTrayNotification(
           'FileShuttle is still running',
-          'Scheduled jobs keep firing in the background. Use the tray icon to reopen or quit.'
+          windowHubUrl
+            ? 'This computer keeps working for the hub in the background. Use the tray icon to reopen or quit.'
+            : 'Scheduled jobs keep firing in the background. Use the tray icon to reopen or quit.'
         );
         announcedBackground = true;
       }
@@ -169,6 +191,33 @@ function createWindow(startHidden = false): void {
   });
 
   attachContextMenu(mainWindow);
+}
+
+/** What a window onto the hub may do: stay on the hub's pages, send other links to the browser, and say so when the hub does not answer. */
+function guardHubWindow(win: BrowserWindow, hubUrl: string): void {
+  const openOutside = (url: string): void => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') void shell.openExternal(url);
+    } catch {
+      // not a web address: ignored
+    }
+  };
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith('data:') || staysInWindow(url, hubUrl)) return;
+    event.preventDefault();
+    openOutside(url);
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
+    // -3 is a load that was replaced by another one (a redirect or a retry), not a failure.
+    if (!isMainFrame || errorCode === -3 || !validatedUrl.startsWith(hubUrl)) return;
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(unreachablePage(hubUrl, errorDescription || 'The hub did not answer.'))}`);
+  });
+  win.setTitle('File Shuttle');
 }
 
 function showWindow(): void {
@@ -287,25 +336,59 @@ function announceDatabaseRecovery(): void {
   });
 }
 
+/** The tray menu, rebuilt every few seconds so its first line says what this computer is doing for the hub right now. */
+function buildTrayMenu(): Electron.Menu {
+  const state = hubLink?.state() ?? { paired: false, online: false, name: null, hubUrl: null };
+  const pause = state.paired ? readPause(hubLinkDir()) : { paused: false, by: null, since: null };
+  const items: Electron.MenuItemConstructorOptions[] = [
+    { label: trayStatus(state, pause), enabled: false },
+    { type: 'separator' },
+    { label: 'Open FileShuttle', click: () => showWindow() },
+  ];
+  if (state.paired && state.hubUrl) {
+    const url = state.hubUrl;
+    items.push({ label: 'Open the hub in the browser', click: () => void shell.openExternal(url) });
+    if (pause.paused && pause.by === 'hub') {
+      items.push({ label: 'Resume (paused by the hub: lift it there)', enabled: false });
+    } else if (pause.paused) {
+      items.push({ label: 'Resume on this computer', click: () => setPause(hubLinkDir(), false, 'machine') });
+    } else {
+      items.push({ label: 'Pause on this computer', click: () => setPause(hubLinkDir(), true, 'machine') });
+    }
+    if (windowHubUrl) {
+      items.push({
+        label: 'Open the old local screens (until restart)',
+        click: () => {
+          forceLocalUi = true;
+          mainWindow?.destroy();
+          mainWindow = null;
+          createWindow(false);
+        },
+      });
+    }
+  }
+  items.push(
+    { type: 'separator' },
+    {
+      label: 'Quit',
+      click: () => {
+        isQuitting = true;
+        workerSystem?.stop();
+        retention?.shutdown();
+        app.quit();
+      },
+    }
+  );
+  return Menu.buildFromTemplate(items);
+}
+
 function createTray(): void {
   const iconPath = path.join(__dirname, '../../../assets/icon.png');
   tray = new Tray(nativeImage.createFromPath(iconPath));
   tray.setToolTip('FileShuttle');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open FileShuttle', click: () => showWindow() },
-      { type: 'separator' },
-      {
-        label: 'Quit',
-        click: () => {
-          isQuitting = true;
-          workerSystem?.stop();
-          retention?.shutdown();
-          app.quit();
-        },
-      },
-    ])
-  );
+  const refresh = (): void => tray?.setContextMenu(buildTrayMenu());
+  refresh();
+  setInterval(refresh, 5000).unref();
   tray.on('click', () => showWindow());
 }
 
