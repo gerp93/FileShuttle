@@ -18,6 +18,8 @@ import { JobAlreadyRunningError, RunExecutor } from './runExecutor';
 import type { AllowedFolders } from './allowedFolders';
 import { jobFinishedAckId } from '../../shared/workerProtocol';
 import type { Outbox } from './outbox';
+import type { PauseState } from './workerState';
+import type { WorkerLog } from './workerLog';
 
 export type { JobSource } from './jobSource';
 
@@ -47,6 +49,28 @@ export interface WorkerRuntimeOptions {
   outbox?: Outbox;
   /** Remote workers only: the last schedule the hub sent, kept so the worker can run while the hub is away. */
   scheduleStore?: ScheduleStore;
+  /** Remote workers only: the pause switch. While paused nothing runs and nothing is undone (previews and listings still answer). */
+  pause?: () => PauseState;
+  /** Remote workers only: the machine's own record of every command, refusal and finished run. */
+  log?: WorkerLog;
+}
+
+/** A short line saying what the hub asked: ids, folder paths and counts only. */
+export function describeCommand(command: HubCommand): string {
+  switch (command.type) {
+    case 'runNow':
+      return `run job ${command.jobId} now (${command.trigger})`;
+    case 'cancel':
+      return `stop job ${command.jobId}`;
+    case 'preview':
+      return `preview ${command.configs.length} step${command.configs.length === 1 ? '' : 's'}: ${command.configs.map((c) => `${c.actionType} ${c.sourcePath}${c.destPath ? ` -> ${c.destPath}` : ''}`).join('; ')}`;
+    case 'undo':
+      return `undo run ${command.originalRunUid} (${command.fileOutcomes.length} file${command.fileOutcomes.length === 1 ? '' : 's'})`;
+    case 'listFolder':
+      return `list folder ${command.folder ?? '(starting points)'}`;
+    case 'checkFolder':
+      return `check ${command.role} folder ${command.folder}`;
+  }
 }
 
 /** Where a remote worker keeps its copy of the schedule between starts. */
@@ -75,8 +99,10 @@ export class WorkerRuntime implements JobSource {
       getJob: (jobId) => this.schedule.jobs.find((job) => job.id === jobId) ?? null,
       readRunSettings: opts.readRunSettings,
       guard: opts.allowedFolders,
+      pause: opts.pause,
       emit: (message) => {
         if (message.type === 'jobFinished' && message.completed) this.markLastRun(message.jobId, message.startedAt);
+        this.logRun(message);
         this.report(message);
       },
     });
@@ -209,16 +235,31 @@ export class WorkerRuntime implements JobSource {
 
   private async handleCommand(command: HubCommand): Promise<void> {
     const { requestId } = command;
+    this.opts.log?.write('command', describeCommand(command));
     try {
       this.send({ type: 'commandResult', requestId, ok: true, payload: await this.execute(command) });
     } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.opts.log?.write('refused', `${command.type}: ${error}`);
       this.send({
         type: 'commandResult',
         requestId,
         ok: false,
-        error: err instanceof Error ? err.message : String(err),
+        error,
         errorCode: err instanceof JobAlreadyRunningError ? 'job_already_running' : undefined,
       });
+    }
+  }
+
+  /** One log line for every step that finishes or is refused, and one for every job that ends. */
+  private logRun(message: WorkerToHub): void {
+    const log = this.opts.log;
+    if (!log) return;
+    if (message.type === 'runFinished') {
+      const r = message.result;
+      const counts = `moved ${r.filesMoved}, copied ${r.filesCopied}, deleted ${r.filesDeleted}, zipped ${r.filesZipped}, unzipped ${r.filesExtracted}, skipped ${r.filesSkipped}, errors ${r.filesErrored}`;
+      if (message.errorMessage) log.write('refused', `job ${message.jobId ?? '-'} step "${message.mappingNameSnapshot}" (${message.triggerType}): ${message.errorMessage}`);
+      else log.write('run', `job ${message.jobId ?? '-'} step "${message.mappingNameSnapshot}" (${message.triggerType}, ${message.status}): ${counts}`);
     }
   }
 

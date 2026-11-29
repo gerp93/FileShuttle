@@ -3,6 +3,7 @@ import { JobRecord } from '../../shared/types';
 import { isJobOutputPath, watchTargets, WatchStep } from '../../shared/watchTargets';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
 import type { JobSource } from '../worker/jobSource';
+import { WorkerPausedError } from '../worker/workerState';
 
 type WatchedRunCallback = (jobId: number, result: import('../../shared/types').RunResult) => void;
 
@@ -119,6 +120,8 @@ export class WatcherService {
           this.scheduleRun(jobId);
           return;
         }
+        // A paused machine ignores what arrived; it is picked up by a later change or run, never queued.
+        if (err instanceof WorkerPausedError) return;
         console.error(`Watched run failed for job_id=${jobId}`, err);
       }
     })();

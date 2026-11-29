@@ -6,6 +6,7 @@ import { toMappingConfig } from '../database/repository';
 import type { RunSettings } from '../settings/appSettings';
 import { RunProgress, runMapping } from '../engine/mover';
 import { undoRun } from '../engine/undo';
+import { WorkerPausedError, type PauseState } from './workerState';
 
 /** Thrown when a run is requested for a job that is already running (or queued to run). */
 export class JobAlreadyRunningError extends Error {
@@ -34,6 +35,8 @@ export interface ExecutorDeps {
   emit: (message: WorkerToHub) => void;
   /** Present on a remote worker: refuses folders outside its allowed list. */
   guard?: FolderGuard;
+  /** Present on a remote worker: the pause switch, read before every run, between steps and before an undo. */
+  pause?: () => PauseState;
 }
 
 /**
@@ -73,7 +76,14 @@ export class RunExecutor {
     this.deps.emit({ type: 'progress', workerId: this.deps.workerId, event });
   }
 
+  /** Throws when the machine is paused: a run or an undo asked for then is refused, never queued. */
+  private assertNotPaused(): void {
+    const pause = this.deps.pause?.();
+    if (pause?.paused) throw new WorkerPausedError(pause);
+  }
+
   async runJob(jobId: number, triggerType: 'manual' | 'scheduled'): Promise<RunResult> {
+    this.assertNotPaused();
     if (this.activeJobs.has(jobId)) {
       throw new JobAlreadyRunningError(jobId);
     }
@@ -115,6 +125,8 @@ export class RunExecutor {
 
     for (const [index, mapping] of steps.entries()) {
       if (signal.aborted) break;
+      // Pausing while a job runs stops it before its next step (the files already handled stay handled).
+      if (this.deps.pause?.().paused) break;
       // Read per step so flipping a setting takes effect for the next step.
       const settings = this.deps.readRunSettings();
       const runUid = randomUUID();
@@ -195,6 +207,7 @@ export class RunExecutor {
   /** Reverses a run. The undo is reported as a run of its own (trigger 'undo'). */
   undo(command: UndoCommand): Promise<RunResult> {
     return this.runExclusive(async () => {
+      this.assertNotPaused();
       const refused = this.deps.guard ? await this.deps.guard.problemWithOutcomes(command.fileOutcomes) : null;
       if (refused) throw new Error(refused);
       const result = await undoRun(command.fileOutcomes, {

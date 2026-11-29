@@ -8,12 +8,14 @@ import { Outbox } from './outbox';
 import { createTokenStore, TokenStore } from './tokenStore';
 import {
   clearPairing,
+  createPauseReader,
   createScheduleStore,
   loadWorkerConfig,
   saveAllowedFolders,
   savePairing,
   WorkerConfig,
 } from './workerConfig';
+import { WorkerLog } from './workerLog';
 import { WorkerRuntime } from './workerRuntime';
 import type { RunSettings } from '../settings/appSettings';
 
@@ -140,6 +142,8 @@ export class HubLink {
       endpoint: transport,
       readRunSettings: this.opts.readRunSettings,
       allowedFolders: allowed,
+      pause: createPauseReader(config.dataDir),
+      log: new WorkerLog(config.dataDir),
       outbox,
       scheduleStore: createScheduleStore(config.dataDir),
       heartbeat: this.opts.heartbeat ?? true,

@@ -8,7 +8,8 @@ import { AllowedFolders } from '../main/worker/allowedFolders';
 import { PairResult, RemoteTransport, WebSocketFactory, pairWithHub, validateHubUrl } from '../main/worker/hubClient';
 import { Outbox } from '../main/worker/outbox';
 import { createTokenStore, TokenStore } from '../main/worker/tokenStore';
-import { WorkerConfig, WorkerConfigError, createScheduleStore, savePairing } from '../main/worker/workerConfig';
+import { WorkerConfig, WorkerConfigError, createPauseReader, createScheduleStore, savePairing } from '../main/worker/workerConfig';
+import { WorkerLog } from '../main/worker/workerLog';
 import { WorkerRuntime } from '../main/worker/workerRuntime';
 import { APP_VERSION } from './config';
 
@@ -60,6 +61,11 @@ export async function startWorker(
   setStartupLogToFile(false);
   configureLinuxTrash({ homeTrashDir: path.join(config.dataDir, 'Trash') });
 
+  const workerLog = new WorkerLog(config.dataDir);
+  workerLog.write(
+    'start',
+    `worker ${APP_VERSION} "${config.name}" (settings version ${config.settingsVersion}${config.pause.paused ? `, PAUSED by the ${config.pause.by}` : ''})`
+  );
   const allowedFolders = new AllowedFolders(config.allowedFolders);
   if (allowedFolders.isEmpty) {
     log('No allowed folders are set, so this machine refuses every folder. Set FILESHUTTLE_WORKER_ALLOWED_FOLDERS or "allowedFolders" in worker.json.');
@@ -90,6 +96,8 @@ export async function startWorker(
       },
     }),
     allowedFolders,
+    pause: createPauseReader(config.dataDir),
+    log: workerLog,
     outbox: new Outbox(path.join(config.dataDir, 'outbox')),
     scheduleStore: createScheduleStore(config.dataDir),
     heartbeat: deps.heartbeat ?? true,
