@@ -210,7 +210,7 @@ One installer, two parts:
 - **The File Shuttle app (optional tick box)** is an installed Electron app (Start menu entry, self-update, as today)
   whose window is a thin shell that loads the hub's web page, the same page the phone and the browser show. It reads
   the hub address from the worker's saved settings. It has no settings, mappings, jobs or database of its own; you
-  sign in to the hub there as in a browser. Its old pages (Jobs, Mappings, History, Settings) are removed. If the hub
+  sign in to the hub there as in a browser. Its old pages (Jobs, History, Settings) are removed. If the hub
   cannot be reached, it says so and offers to retry, instead of falling back to a local UI. Closing it does not stop
   the worker.
 

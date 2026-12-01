@@ -10,8 +10,8 @@ import type {
   FolderRole,
   HistoryListFilter,
   JobPreview,
+  JobMappingInput,
   JobRecord,
-  JobRef,
   LogRetentionId,
   MappingRecord,
   PurgeResult,
@@ -38,13 +38,7 @@ interface FileShuttleAPI {
   mappings: {
     list: () => Promise<MappingRecord[]>;
     get: (id: number) => Promise<MappingRecord | null>;
-    create: (input: CreateMappingInput) => Promise<number>;
-    update: (id: number, input: UpdateMappingInput) => Promise<void>;
-    delete: (id: number) => Promise<void>;
-    clone: (id: number, name: string) => Promise<number>;
-    setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
-    listJobsUsing: (id: number) => Promise<JobRef[]>;
     preview: (id: number) => Promise<StepPreview>;
     previewInput: (input: CreateMappingInput) => Promise<StepPreview>;
   };
@@ -52,8 +46,14 @@ interface FileShuttleAPI {
     list: () => Promise<JobRecord[]>;
     get: (id: number) => Promise<JobRecord | null>;
     create: (input: CreateJobInput) => Promise<number>;
-    update: (id: number, input: UpdateJobInput) => Promise<void>;
+    update: (id: number, input: UpdateJobInput) => Promise<JobRecord | null>;
     delete: (id: number) => Promise<void>;
+    /** A copy of the job and its mappings, switched off. */
+    clone: (id: number, name?: string) => Promise<number>;
+    addMapping: (jobId: number, input: JobMappingInput, position?: number) => Promise<number>;
+    updateMapping: (mappingId: number, input: UpdateMappingInput) => Promise<void>;
+    removeMapping: (mappingId: number) => Promise<void>;
+    reorderMappings: (jobId: number, mappingIds: number[]) => Promise<void>;
     setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;

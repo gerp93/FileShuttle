@@ -3,10 +3,9 @@
 <img src="assets/logo.png" alt="FileShuttle logo" width="160" />
 
 A desktop app that moves files between folders on a schedule, or on demand.
-Define **mappings** (a source folder, an action, optional filters, and what to
-do on a name clash), group them into **jobs** that run mappings in order, and
-let a job run manually, on an interval, daily, or the moment a file lands in a
-watched folder. It runs in the system tray so schedules keep firing in the
+A **job** is an ordered list of **mappings** (a source folder, an action,
+optional filters, and what to do on a name clash) with one schedule: it runs
+manually, on an interval, daily, or the moment a file lands in a watched folder. It runs in the system tray so schedules keep firing in the
 background, with desktop notifications when a scheduled run finishes.
 
 This repo follows [gerp93/KVG_Standards](https://github.com/gerp93/KVG_Standards) —
@@ -15,10 +14,12 @@ come from there rather than being reinvented locally.
 
 ## Features
 
-- **Mappings** — any number of source/destination folder pairs, each
-  independently configured and reusable across jobs.
-- **Jobs** — an ordered list of mappings with one schedule. Steps run in
-  order and are recorded individually in History.
+- **Jobs** — an ordered list of mappings with one schedule, set once on the
+  job. Steps run in order and are recorded individually in History.
+- **Mappings** — source/destination folder pairs, each configured on its own.
+  A mapping belongs to one job and is edited inside it (there is no separate
+  Mappings page); to use the same settings in another job, clone the job or
+  add a mapping there. A mapping can be switched off to skip that step.
 - **Actions** — move, copy, delete (Recycle Bin), zip, or unzip.
   Zip compresses each file or folder found directly in the source folder
   into its own `.zip` in the destination, leaving originals in place.
@@ -234,8 +235,10 @@ Settings (environment, then `worker.json` in the data folder; default
   A scheduled run missed while it was offline is not queued.
 - **Reports are never lost.** A worker writes each finished run to a local outbox
   and removes it only after the hub acknowledges it; the hub stores a run once.
-- **One machine per job.** A mapping belongs to the machine picked when it is made
-  and a job can only use that machine's mappings. Removing a machine revokes its token
+- **One machine per job.** A job runs on the machine picked for it, and its mappings
+  run there too. For a remote machine the hub checks each mapping's folders against the
+  folders that machine reported when the job is saved (the machine checks again at run
+  time). Moving a job to another machine moves its mappings with it. Removing a machine revokes its token
   (history stays); it is refused while the machine still has mappings or jobs.
 - **Versions.** The Machines list says when a worker is older than the hub.
 - With a Tailscale allowed-logins list on the hub, the worker machine's login must be
@@ -308,6 +311,16 @@ FileShuttle moves and deletes real files, so it is conservative by default:
   up whenever its schedule changes. The first launch of this version keeps a copy
   of the database as `fileshuttle.db.pre-workers` (never overwritten or deleted by
   the app).
+- **Mappings belong to their job.** Each mapping row carries its job (`job_id`,
+  deleted with the job) and its place in the job (`sort_order`); the old
+  `job_steps` table is gone. The first launch of this version rewrites older
+  databases in one transaction: a mapping several jobs used stays with the
+  lowest-numbered job (with its history) and the others get their own copy, a
+  mapping used twice in one job gets a copy for the second use, and a mapping
+  no job used becomes a job of its own, switched off and run by hand. Run history
+  is not changed. If anything fails, nothing is changed. Before it runs, a copy of
+  the database is kept as `fileshuttle.db.before-job-mappings` (a timestamped
+  name if that file already exists; never deleted by the app).
 - **One run at a time.** A job can't run twice concurrently, and runs execute
   one after another, so two runs never race over the same files.
 
@@ -395,7 +408,7 @@ npm run package
 - `src/server/` — the headless server: `cli.ts` (commands), `config.ts` (env settings), `server.ts` (hub + worker + web), `entry.ts`; built by `vite.server.config.ts`
 - `deploy/` — systemd unit, env file and Debian maintainer scripts for the server package
 - `src/main/preload.ts` — typed bridge to the renderer
-- `src/renderer/` — React UI (Jobs, Mappings, Editor, History, Settings)
+- `src/renderer/` — React UI (Jobs, Job editor with its mappings, History, Settings)
 - `src/shared/` — types and pure logic shared by both sides: validation, path
   safety, schedule maths, undo planning
 

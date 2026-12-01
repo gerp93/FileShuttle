@@ -82,16 +82,17 @@ export interface MappingRecord {
   recursive: boolean;
   actionType: ActionType;
   conflictPolicy: ConflictPolicy;
+  /** Off: the job skips this step (the rest of the job still runs). */
   enabled: boolean;
-  scheduleType: ScheduleType;
-  scheduleIntervalMinutes: number | null;
-  scheduleDailyTime: string | null;
   createdAt: string;
   updatedAt: string;
   filters: FilterRule[];
-  nextMappingId: number | null;
   keepNewest: number | null;
   keepNewestPerExtension: boolean;
+  /** The job this mapping belongs to. A mapping belongs to exactly one job and runs on that job's machine. */
+  jobId: number;
+  /** Its place in the job, from 0. */
+  sortOrder: number;
 }
 
 export const LOG_RETENTION_PRESETS = [
@@ -158,19 +159,6 @@ export function runStatusMeaning(status: RunStatus): string {
   return 'All matching files were handled.';
 }
 
-export interface JobRef {
-  id: number;
-  name: string;
-}
-
-export function mappingInUseMessage(mappingName: string, jobNames: string[]): string {
-  if (jobNames.length === 1) {
-    return `"${mappingName}" is used by the job "${jobNames[0]}". Remove it from that job first.`;
-  }
-  const listed = jobNames.map((name) => `"${name}"`).join(', ');
-  return `"${mappingName}" is used by the jobs ${listed}. Remove it from those jobs first.`;
-}
-
 export interface RunSummary {
   id: number;
   /** The worker that ran it. */
@@ -197,26 +185,32 @@ export interface RunSummary {
   triggeredByRunId: number | null;
 }
 
+/** One step of a job as the editor sends it. The schedule belongs to the job, not to its mappings. */
 export interface CreateMappingInput {
-  /** The machine this mapping's folders are on. Absent: the local worker (this computer, or the hub's own). */
+  /**
+   * Only for previewing unsaved values: the machine whose folders to look at. A saved mapping always runs on
+   * its job's machine, so this is ignored (or refused when it differs) when a mapping is written.
+   */
   workerId?: string;
   name: string;
   sourcePath: string;
   destPath: string;
   recursive: boolean;
   conflictPolicy: ConflictPolicy;
+  /** Off: the job skips this step. */
   enabled: boolean;
-  scheduleType: ScheduleType;
-  scheduleIntervalMinutes: number | null;
-  scheduleDailyTime: string | null;
   filters: FilterRule[];
-  nextMappingId: number | null;
   actionType: ActionType;
   keepNewest: number | null;
   keepNewestPerExtension: boolean;
 }
 
 export type UpdateMappingInput = CreateMappingInput;
+
+/** A mapping inside a job save. With `id` it updates that mapping of the job in place; without, it is a new one. */
+export interface JobMappingInput extends CreateMappingInput {
+  id?: number;
+}
 
 export type FolderRole = 'source' | 'destination';
 
@@ -374,16 +368,27 @@ export interface JobRecord {
 }
 
 export interface CreateJobInput {
+  /** The machine that runs the job and whose folders its mappings work on. Absent: the local worker. */
+  workerId?: string;
   name: string;
   enabled: boolean;
   catchUp?: boolean;
   scheduleType: ScheduleType;
   scheduleIntervalMinutes: number | null;
   scheduleDailyTimes: string[];
-  mappingIds: number[];
+  /** The job's own mappings, in the order they run. */
+  mappings: JobMappingInput[];
 }
 
-export type UpdateJobInput = CreateJobInput;
+/**
+ * A job save. A different `workerId` moves the job, with its mappings, to that machine. With `mappings` the
+ * job's list is made to match it: an entry with the id of one of the job's mappings updates that mapping,
+ * an entry without an id adds one, and a mapping of the job that is not listed is removed. Without
+ * `mappings` the job's mappings are left as they are.
+ */
+export interface UpdateJobInput extends Omit<CreateJobInput, 'mappings'> {
+  mappings?: JobMappingInput[];
+}
 
 export interface HistoryListFilter {
   mappingId?: number | null;

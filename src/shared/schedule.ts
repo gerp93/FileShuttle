@@ -1,4 +1,4 @@
-import type { CreateJobInput, ScheduleType } from './types';
+import type { ScheduleType, UpdateJobInput } from './types';
 
 /**
  * Schedule maths with no timers or Electron, so "was this job missed while the
@@ -63,10 +63,15 @@ export function isJobOverdue(job: ScheduledJobState, now: Date): boolean {
   return false;
 }
 
-/** Returns a problem with a job's name/steps/schedule, or null when it can be saved. */
-export function validateJobInput(input: CreateJobInput): string | null {
+/**
+ * Returns a problem with a job's name/mappings/schedule, or null when it can be saved. A save that leaves the
+ * mappings out (an update of the job alone) is not checked for them.
+ */
+export function validateJobInput(input: UpdateJobInput): string | null {
   if (!input.name.trim()) return 'Job name is required.';
-  if (!input.mappingIds.length) return 'Add at least one mapping. Jobs run mappings in order.';
+  if (input.mappings !== undefined && !input.mappings.length) {
+    return 'Add at least one mapping. A job runs its mappings in order.';
+  }
 
   if (input.scheduleType === 'interval') {
     const minutes = input.scheduleIntervalMinutes;

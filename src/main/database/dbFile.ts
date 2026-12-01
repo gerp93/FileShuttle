@@ -132,6 +132,30 @@ export function copyBeforeWorkersMigration(dbPath: string, db: Database): boolea
   return true;
 }
 
+export const BEFORE_JOB_MAPPINGS_SUFFIX = '.before-job-mappings';
+
+/** `<db>.before-job-mappings`, or a timestamped name beside it when that file already exists. */
+export function beforeJobMappingsCopyPathFor(dbPath: string, now: Date = new Date()): string {
+  const plain = dbPath + BEFORE_JOB_MAPPINGS_SUFFIX;
+  if (!fs.existsSync(plain)) return plain;
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  let candidate = `${plain}-${stamp}`;
+  for (let n = 2; fs.existsSync(candidate); n += 1) candidate = `${plain}-${stamp}-${n}`;
+  return candidate;
+}
+
+/**
+ * Makes a copy of the open database (what is still in its -wal included, through VACUUM INTO) before mappings
+ * move into their jobs. Called only while that migration is pending. Never overwrites a copy: an older one is
+ * kept and this one gets a timestamped name. Returns where the copy went, or null when there is no file yet.
+ */
+export function copyBeforeJobMappingsMigration(dbPath: string, db: Database, now: Date = new Date()): string | null {
+  if (!fs.existsSync(dbPath)) return null;
+  const copyPath = beforeJobMappingsCopyPathFor(dbPath, now);
+  copyDatabaseFile(dbPath, copyPath, db);
+  return copyPath;
+}
+
 export interface LoadResult<T> {
   value: T;
   recoveredFromBackup: boolean;

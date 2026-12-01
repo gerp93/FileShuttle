@@ -140,15 +140,14 @@ function connectRuntime(
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
 
 function addJob(workerId: string, name: string, src: string, dest: string): { jobId: number; mappingId: number } {
-  const mappingId = repo.createMapping(db, {
-    name: `${name} step`, sourcePath: src, destPath: dest, recursive: false, conflictPolicy: 'skip', enabled: true,
-    scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null,
-    actionType: 'move', keepNewest: null, keepNewestPerExtension: false, workerId,
-  });
   const jobId = repo.createJob(db, {
-    name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappingIds: [mappingId],
+    workerId, name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [],
+    mappings: [{
+      name: `${name} step`, sourcePath: src, destPath: dest, recursive: false, conflictPolicy: 'skip', enabled: true,
+      filters: [], actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
+    }],
   });
-  return { jobId, mappingId };
+  return { jobId, mappingId: repo.getJob(db, jobId)!.steps[0].id };
 }
 
 // ---------------------------------------------------------------- pairing endpoint
@@ -352,7 +351,8 @@ describe('Run now for an offline machine', () => {
     expect(() => handlers['workers:remove'](workerId)).toThrow(/still has 1 mapping and 1 job/);
     repo.deleteJob(db, jobId);
     expect(listQueuedRuns(db)).toHaveLength(0);
-    repo.deleteMapping(db, mappingId);
+    // The job's mappings went with it.
+    expect(repo.getMapping(db, mappingId)).toBeNull();
     handlers['workers:remove'](workerId);
     expect(listWorkers(db).map((w) => w.id)).not.toContain(workerId);
   });
@@ -489,18 +489,17 @@ describe('allowed folders on a remote worker', () => {
 // ---------------------------------------------------------------- one machine per job
 
 describe('machines and jobs', () => {
-  it('refuses a job whose mappings are on different machines, and a mapping on a removed or unknown machine', () => {
+  it('refuses a mapping on another machine than its job, and a job on a removed or unknown machine', () => {
     const a = pairMachine('A');
     const b = pairMachine('B');
     const one = addJob(a.workerId, 'one', '/a', '/b');
     const two = addJob(b.workerId, 'two', '/c', '/d');
-    expect(() =>
-      repo.createJob(db, { name: 'mixed', enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappingIds: [one.mappingId, two.mappingId] })
-    ).toThrow(/one machine/);
+    const step = repo.getMapping(db, two.mappingId)!;
+    expect(() => repo.addMapping(db, one.jobId, { ...step, workerId: b.workerId })).toThrow(/job's machine/);
+    expect(() => repo.updateMapping(db, one.mappingId, { ...step, workerId: b.workerId })).toThrow(/job's machine/);
     expect(() => addJob('no-such-worker', 'x', '/a', '/b')).toThrow();
     const handlers = createHandlers({ getDb: () => db, hub, reloadJobs: () => undefined, getVersion: () => '1' });
     repo.deleteJob(db, two.jobId);
-    repo.deleteMapping(db, two.mappingId);
     handlers['workers:remove'](b.workerId);
     expect(() => addJob(b.workerId, 'again', '/a', '/b')).toThrow();
   });

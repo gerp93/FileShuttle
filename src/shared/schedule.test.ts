@@ -119,7 +119,12 @@ describe('validateJobInput', () => {
     scheduleType: 'manual',
     scheduleIntervalMinutes: null,
     scheduleDailyTimes: [],
-    mappingIds: [1],
+    mappings: [
+      {
+        name: 'm', sourcePath: '/in', destPath: '/out', recursive: false, conflictPolicy: 'skip', enabled: true,
+        filters: [], actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
+      },
+    ],
   };
 
   it('accepts valid jobs', () => {
@@ -130,7 +135,9 @@ describe('validateJobInput', () => {
 
   it('requires a name and at least one mapping', () => {
     expect(validateJobInput({ ...ok, name: '  ' })).toMatch(/name is required/);
-    expect(validateJobInput({ ...ok, mappingIds: [] })).toMatch(/at least one mapping/);
+    expect(validateJobInput({ ...ok, mappings: [] })).toMatch(/at least one mapping/);
+    // An update that leaves the mappings as they are does not list them.
+    expect(validateJobInput({ ...ok, mappings: undefined })).toBeNull();
   });
 
   it('rejects intervals that are zero, negative, fractional, missing, or absurd', () => {

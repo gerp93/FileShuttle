@@ -42,25 +42,21 @@ afterEach(async () => {
 });
 
 function addMapping(name: string, src: string, dest: string, actionType: 'move' | 'copy' = 'move') {
-  return repo.createMapping(db, {
+  return {
     name,
     sourcePath: src,
     destPath: dest,
     recursive: false,
     conflictPolicy: 'skip',
     enabled: true,
-    scheduleType: 'manual',
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
     filters: [],
-    nextMappingId: null,
     actionType,
     keepNewest: null,
     keepNewestPerExtension: false,
-  });
+  };
 }
 
-const addWatchJob = (name: string, mappingIds: number[], catchUp = false) =>
+const addWatchJob = (name: string, mappings: ReturnType<typeof addMapping>[], catchUp = false) =>
   repo.createJob(db, {
     name,
     enabled: true,
@@ -68,7 +64,7 @@ const addWatchJob = (name: string, mappingIds: number[], catchUp = false) =>
     scheduleType: 'watch',
     scheduleIntervalMinutes: null,
     scheduleDailyTimes: [],
-    mappingIds,
+    mappings,
   });
 
 describe('WatcherService', () => {

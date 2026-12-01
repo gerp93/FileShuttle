@@ -9,8 +9,8 @@ import {
   FolderRole,
   HistoryListFilter,
   JobPreview,
+  JobMappingInput,
   JobRecord,
-  JobRef,
   LogRetentionId,
   MappingRecord,
   PurgeResult,
@@ -37,13 +37,7 @@ export interface FileShuttleAPI {
   mappings: {
     list: () => Promise<MappingRecord[]>;
     get: (id: number) => Promise<MappingRecord | null>;
-    create: (input: CreateMappingInput) => Promise<number>;
-    update: (id: number, input: UpdateMappingInput) => Promise<void>;
-    delete: (id: number) => Promise<void>;
-    clone: (id: number, name: string) => Promise<number>;
-    setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
-    listJobsUsing: (id: number) => Promise<JobRef[]>;
     preview: (id: number) => Promise<StepPreview>;
     previewInput: (input: CreateMappingInput) => Promise<StepPreview>;
   };
@@ -51,8 +45,14 @@ export interface FileShuttleAPI {
     list: () => Promise<JobRecord[]>;
     get: (id: number) => Promise<JobRecord | null>;
     create: (input: CreateJobInput) => Promise<number>;
-    update: (id: number, input: UpdateJobInput) => Promise<void>;
+    update: (id: number, input: UpdateJobInput) => Promise<JobRecord | null>;
     delete: (id: number) => Promise<void>;
+    /** A copy of the job and its mappings, switched off. */
+    clone: (id: number, name?: string) => Promise<number>;
+    addMapping: (jobId: number, input: JobMappingInput, position?: number) => Promise<number>;
+    updateMapping: (mappingId: number, input: UpdateMappingInput) => Promise<void>;
+    removeMapping: (mappingId: number) => Promise<void>;
+    reorderMappings: (jobId: number, mappingIds: number[]) => Promise<void>;
     setEnabled: (id: number, enabled: boolean) => Promise<void>;
     getStats: (id: number) => Promise<RunStats>;
     preview: (id: number) => Promise<JobPreview>;
@@ -137,13 +137,7 @@ const api: FileShuttleAPI = {
   mappings: {
     list: () => ipcRenderer.invoke('mappings:list'),
     get: (id) => ipcRenderer.invoke('mappings:get', id),
-    create: (input) => ipcRenderer.invoke('mappings:create', input),
-    update: (id, input) => ipcRenderer.invoke('mappings:update', id, input),
-    delete: (id) => ipcRenderer.invoke('mappings:delete', id),
-    clone: (id, name) => ipcRenderer.invoke('mappings:clone', id, name),
-    setEnabled: (id, enabled) => ipcRenderer.invoke('mappings:setEnabled', id, enabled),
     getStats: (id) => ipcRenderer.invoke('mappings:getStats', id),
-    listJobsUsing: (id) => ipcRenderer.invoke('mappings:listJobsUsing', id),
     preview: (id) => ipcRenderer.invoke('mappings:preview', id),
     previewInput: (input) => ipcRenderer.invoke('mappings:previewInput', input),
   },
@@ -153,6 +147,11 @@ const api: FileShuttleAPI = {
     create: (input) => ipcRenderer.invoke('jobs:create', input),
     update: (id, input) => ipcRenderer.invoke('jobs:update', id, input),
     delete: (id) => ipcRenderer.invoke('jobs:delete', id),
+    clone: (id, name) => ipcRenderer.invoke('jobs:clone', id, name),
+    addMapping: (jobId, input, position) => ipcRenderer.invoke('jobs:addMapping', jobId, input, position),
+    updateMapping: (mappingId, input) => ipcRenderer.invoke('jobs:updateMapping', mappingId, input),
+    removeMapping: (mappingId) => ipcRenderer.invoke('jobs:removeMapping', mappingId),
+    reorderMappings: (jobId, mappingIds) => ipcRenderer.invoke('jobs:reorderMappings', jobId, mappingIds),
     setEnabled: (id, enabled) => ipcRenderer.invoke('jobs:setEnabled', id, enabled),
     getStats: (id) => ipcRenderer.invoke('jobs:getStats', id),
     preview: (id) => ipcRenderer.invoke('jobs:preview', id),

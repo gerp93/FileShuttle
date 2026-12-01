@@ -89,7 +89,6 @@ describe('repairIntegrity', () => {
     db.exec('PRAGMA foreign_keys = OFF');
     run(db, "INSERT INTO run_history_files (run_id, source_path, outcome) VALUES (999, '/orphan', 'moved')");
     run(db, "INSERT INTO filter_rules (mapping_id, field, operator, value) VALUES (999, 'extension', 'equals', 'x')");
-    run(db, 'INSERT INTO job_steps (job_id, mapping_id) VALUES (999, 999)');
     run(
       db,
       `INSERT INTO run_history (mapping_id, job_id, mapping_name_snapshot, trigger_type, started_at, finished_at, status, worker_id, run_uid)
@@ -100,7 +99,6 @@ describe('repairIntegrity', () => {
 
     expect(count(db, 'run_history_files')).toBe(0);
     expect(count(db, 'filter_rules')).toBe(0);
-    expect(count(db, 'job_steps')).toBe(0);
     // The history row itself is kept (it has a name snapshot) but no longer dangles.
     const row = queryOne(db, 'SELECT mapping_id, job_id FROM run_history');
     expect(row).toEqual({ mapping_id: null, job_id: null });

@@ -23,10 +23,6 @@ const mapping: MappingRecord = {
   keepNewest: null,
   keepNewestPerExtension: false,
   enabled: true,
-  scheduleType: 'manual',
-  scheduleIntervalMinutes: null,
-  scheduleDailyTime: null,
-  nextMappingId: null,
   createdAt: '2024-01-01T00:00:00.000Z',
   updatedAt: '2024-01-01T00:00:00.000Z',
 } as unknown as MappingRecord;

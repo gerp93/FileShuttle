@@ -74,7 +74,7 @@ export default function Jobs() {
 
       {!jobs.length ? (
         <div className="empty-state">
-          No jobs yet. Create mappings first, then a job to run them in order.
+          No jobs yet. Create a job and give it the mappings to run, in order.
         </div>
       ) : !filtered.length ? (
         <div className="empty-state">No jobs match &quot;{search}&quot;.</div>

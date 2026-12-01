@@ -50,22 +50,18 @@ function addJob(
   const src = path.join(root, `${name}-src`);
   const dest = path.join(root, `${name}-dest`);
   writeFile(path.join(src, 'file.txt'));
-  const mappingId = repo.createMapping(db, {
+  const mapping = {
     name,
     sourcePath: src,
     destPath: dest,
     recursive: false,
     conflictPolicy: 'skip',
     enabled: true,
-    scheduleType: 'manual',
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
     filters: [],
-    nextMappingId: null,
     actionType: 'move',
     keepNewest: null,
     keepNewestPerExtension: false,
-  });
+  } as const;
   const jobId = repo.createJob(db, {
     name,
     enabled: true,
@@ -73,7 +69,7 @@ function addJob(
     scheduleType: schedule.scheduleType,
     scheduleIntervalMinutes: schedule.minutes ?? null,
     scheduleDailyTimes: schedule.times ?? [],
-    mappingIds: [mappingId],
+    mappings: [mapping],
   });
   return { jobId, src, dest };
 }

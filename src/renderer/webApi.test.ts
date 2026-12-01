@@ -19,9 +19,9 @@ function reply(status: number, body: unknown) {
 describe('web API', () => {
   it('posts the arguments as a JSON array with the CSRF header and returns the result', async () => {
     fetchMock.mockReturnValue(reply(200, { ok: true, result: 5 }));
-    expect(await createWebApi().mappings.clone(3, 'Copy')).toBe(5);
+    expect(await createWebApi().jobs.clone(3, 'Copy')).toBe(5);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('api/rpc/mappings%3Aclone');
+    expect(url).toBe('api/rpc/jobs%3Aclone');
     expect(init.method).toBe('POST');
     expect(init.credentials).toBe('same-origin');
     expect(init.headers['X-FileShuttle']).toBe('1');

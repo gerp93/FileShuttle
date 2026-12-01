@@ -119,7 +119,7 @@ export default function HubLinkSection() {
             {state.queuedReports > 0
               ? `; ${state.queuedReports} finished run report${state.queuedReports === 1 ? '' : 's'} waiting to be delivered`
               : ''}
-            . This computer runs the hub&apos;s jobs; the mappings and jobs under Jobs and Mappings in this window are this
+            . This computer runs the hub&apos;s jobs; the jobs (and their mappings) under Jobs in this window are this
             app&apos;s own and are paused.
           </p>
           {state.problem && <p className="error-text">{state.problem}</p>}

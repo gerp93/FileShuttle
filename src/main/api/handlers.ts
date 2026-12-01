@@ -2,13 +2,22 @@ import type { Database } from '../database/sqlite';
 import * as repo from '../database/repository';
 import type { Hub } from '../hub/hub';
 import { createPairingCode } from '../hub/pairing';
-import { getWorker, getWorkerSettings, listQueuedRuns, listWorkers, revokeWorker, workerLoad } from '../database/workers';
+import {
+  getLocalWorkerId,
+  getWorker,
+  getWorkerSettings,
+  listQueuedRuns,
+  listWorkers,
+  ownerOf,
+  revokeWorker,
+  workerLoad,
+} from '../database/workers';
+import { assertMappingFoldersAllowed } from '../hub/folderPolicy';
 import type { SettingsOutcome } from '../../shared/workerSettings';
 import { versionNotice } from '../../shared/versionNotice';
 import { inputToConfig } from '../services/previewService';
 import { hubSettings, runSettings } from '../settings/appSettings';
-import { validateJobInput } from '../../shared/schedule';
-import { validateMappingInput } from '../../shared/validation';
+import { validateJobWithMappings, validateMappingInput } from '../../shared/validation';
 import { applyRetention, getLogRetention, setLogRetention } from '../services/retention';
 import {
   CreateJobInput,
@@ -21,6 +30,7 @@ import {
   UpdateJobInput,
   PairCodeInfo,
   UpdateMappingInput,
+  JobRecord,
   validateUnzipLimits,
   WorkerInfo,
 } from '../../shared/types';
@@ -41,14 +51,24 @@ export interface HandlerDeps {
 
 /** Rejects a mapping that is incomplete, has an unusable filter, or would feed on its own output. */
 function assertValidMapping(input: CreateMappingInput): void {
+  if (!input || typeof input !== 'object' || typeof input.name !== 'string') throw new Error('That is not a mapping.');
   const problem = validateMappingInput(input);
   if (problem) throw new Error(problem);
 }
 
-/** Rejects a job with no name/steps or an unusable schedule (e.g. a 0-minute interval). */
-function assertValidJob(input: CreateJobInput): void {
-  const problem = validateJobInput(input);
+/** Rejects a job with no name or mappings, an unusable schedule (e.g. a 0-minute interval) or a bad mapping. */
+function assertValidJob(input: UpdateJobInput): void {
+  if (!input || typeof input !== 'object' || typeof input.name !== 'string') throw new Error('That is not a job.');
+  if (input.mappings !== undefined && !Array.isArray(input.mappings)) throw new Error('The mappings must be a list.');
+  const problem = validateJobWithMappings(input);
   if (problem) throw new Error(problem);
+}
+
+/** The job's machine, or an error that says the job is gone. */
+function jobWorker(db: Database, jobId: number): string {
+  const owner = ownerOf(db, 'jobs', Number(jobId));
+  if (!owner) throw new Error('That job no longer exists.');
+  return owner;
 }
 
 /**
@@ -66,30 +86,6 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
 
     'mappings:get': (id: number) => repo.getMapping(db(), id),
 
-    'mappings:create': (input: CreateMappingInput) => {
-      assertValidMapping(input);
-      const id = repo.createMapping(db(), input);
-      changed();
-      return id;
-    },
-
-    'mappings:update': (id: number, input: UpdateMappingInput) => {
-      assertValidMapping(input);
-      repo.updateMapping(db(), id, input);
-      changed();
-    },
-
-    'mappings:delete': (id: number) => {
-      repo.deleteMapping(db(), id);
-      changed();
-    },
-
-    'mappings:clone': (id: number, name: string) => {
-      const newId = repo.cloneMapping(db(), id, name);
-      changed();
-      return newId;
-    },
-
     'mappings:preview': async (id: number) => {
       const mapping = repo.getMapping(db(), id);
       if (!mapping) throw new Error(`No mapping with id ${id}`);
@@ -102,29 +98,68 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
       return deps.hub.previewMapping(inputToConfig(input), input.workerId);
     },
 
-    'mappings:listJobsUsing': (id: number) => repo.listJobsUsingMapping(db(), id),
-
-    'mappings:setEnabled': (id: number, enabled: boolean) => {
-      repo.setMappingEnabled(db(), id, enabled);
-      changed();
-    },
-
     'mappings:getStats': (id: number) => repo.getRunStats(db(), id),
 
     'jobs:list': () => repo.listJobs(db()),
 
     'jobs:get': (id: number) => repo.getJob(db(), id),
 
+    // A job is saved with its mappings; every mapping's folders are checked against what its machine allows.
     'jobs:create': (input: CreateJobInput) => {
-      assertValidJob(input);
-      const id = repo.createJob(db(), input);
+      assertValidJob({ ...input, mappings: input?.mappings ?? [] });
+      const workerId = input.workerId || getLocalWorkerId(db());
+      assertMappingFoldersAllowed(db(), workerId, input.mappings);
+      const id = repo.createJob(db(), { ...input, workerId });
       changed();
       return id;
     },
 
-    'jobs:update': (id: number, input: UpdateJobInput) => {
+    // Returns the job as saved. A different workerId moves the job and its mappings to that machine.
+    'jobs:update': (id: number, input: UpdateJobInput): JobRecord | null => {
       assertValidJob(input);
-      repo.updateJob(db(), id, input);
+      const before = jobWorker(db(), id);
+      const workerId = input.workerId || before;
+      const mappings = input.mappings ?? (workerId !== before ? repo.listJobMappings(db(), id) : []);
+      assertMappingFoldersAllowed(db(), workerId, mappings);
+      repo.updateJob(db(), id, { ...input, workerId });
+      changed();
+      return repo.getJob(db(), id);
+    },
+
+    'jobs:clone': (id: number, name?: string | null) => {
+      const job = repo.getJob(db(), Number(id));
+      if (!job) throw new Error('That job no longer exists.');
+      assertMappingFoldersAllowed(db(), job.workerId, job.steps);
+      const newId = repo.cloneJob(db(), job.id, typeof name === 'string' ? name : null);
+      changed();
+      return newId;
+    },
+
+    // One mapping of a job at a time. `position` is from 0; without it the mapping goes last.
+    'jobs:addMapping': (jobId: number, input: CreateMappingInput, position?: number | null) => {
+      assertValidMapping(input);
+      assertMappingFoldersAllowed(db(), jobWorker(db(), jobId), [input]);
+      const id = repo.addMapping(db(), Number(jobId), input, typeof position === 'number' ? position : null);
+      changed();
+      return id;
+    },
+
+    'jobs:updateMapping': (mappingId: number, input: UpdateMappingInput) => {
+      assertValidMapping(input);
+      const owner = ownerOf(db(), 'mappings', Number(mappingId));
+      if (!owner) throw new Error('That mapping no longer exists.');
+      assertMappingFoldersAllowed(db(), owner, [input]);
+      repo.updateMapping(db(), Number(mappingId), input);
+      changed();
+    },
+
+    'jobs:removeMapping': (mappingId: number) => {
+      repo.removeMapping(db(), Number(mappingId));
+      changed();
+    },
+
+    'jobs:reorderMappings': (jobId: number, mappingIds: number[]) => {
+      repo.reorderMappings(db(), Number(jobId), mappingIds);
       changed();
     },
 
@@ -235,7 +270,7 @@ export function createHandlers(deps: HandlerDeps): HandlerMap {
     'workers:createPairCode': (): PairCodeInfo => createPairingCode(db()),
 
     // Removing a machine cuts it off for good (its token is deleted and its connection closed). The row
-    // stays because run history points at it. A machine that still owns mappings or jobs is not removed
+    // stays because run history points at it. A machine that still owns jobs is not removed
     // (the safer choice: nothing is deleted behind the person's back); delete those first.
     'workers:remove': (workerId: string) => {
       const worker = getWorker(db(), workerId);

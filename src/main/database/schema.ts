@@ -4,7 +4,12 @@ import * as os from 'os';
 import { randomUUID } from 'crypto';
 import { getEffectiveDbPath } from '../dbLocation';
 import { logStartupStep } from '../startupLog';
-import { copyBeforeFirstNativeOpen, copyBeforeWorkersMigration, loadWithBackupFallback } from './dbFile';
+import {
+  copyBeforeFirstNativeOpen,
+  copyBeforeJobMappingsMigration,
+  copyBeforeWorkersMigration,
+  loadWithBackupFallback,
+} from './dbFile';
 import { queryAll, queryOne } from './dbHelpers';
 import { checkpoint, Database, openDatabase, transaction } from './sqlite';
 
@@ -93,12 +98,8 @@ export const STATEMENTS = [
     created_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
     updated_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   )`,
-  `CREATE TABLE IF NOT EXISTS job_steps (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    mapping_id   INTEGER NOT NULL REFERENCES mappings(id) ON DELETE CASCADE,
-    sort_order   INTEGER NOT NULL DEFAULT 0
-  )`,
+  // NOTE: `job_steps` (a job's list of shared mappings) is gone: a mapping now belongs to one job
+  // (mappings.job_id). Older databases have the table until migrateToJobOwnedMappings converts and drops it.
 ];
 
 /** The CREATE statement of a table, or null when it does not exist. */
@@ -613,19 +614,217 @@ function createIndexes(db: Database): void {
     ['idx_mappings_worker_id', 'mappings', 'worker_id'],
     ['idx_jobs_worker_id', 'jobs', 'worker_id'],
     ['idx_run_history_worker_id', 'run_history', 'worker_id'],
-    ['idx_mappings_next_mapping_id', 'mappings', 'next_mapping_id'],
     ['idx_filter_rules_mapping_id', 'filter_rules', 'mapping_id'],
-    ['idx_job_steps_job_id', 'job_steps', 'job_id'],
-    ['idx_job_steps_mapping_id', 'job_steps', 'mapping_id'],
+    // The child side of the mappings -> jobs(id, worker_id) key, and the job's mappings in order.
+    ['idx_mappings_job_id_worker_id', 'mappings', 'job_id, worker_id'],
     ['idx_run_history_mapping_id', 'run_history', 'mapping_id'],
     ['idx_run_history_job_id', 'run_history', 'job_id'],
     ['idx_run_history_undone_by_run_id', 'run_history', 'undone_by_run_id'],
     ['idx_run_history_triggered_by_run_id', 'run_history', 'triggered_by_run_id'],
     ['idx_run_history_files_run_id', 'run_history_files', 'run_id'],
   ];
-  for (const [name, table, column] of indexes) {
-    db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} (${column})`);
+  // Runs before and after the job-owned mappings migration, so an index whose column is not there yet waits.
+  const present = (table: string, columns: string) => columns.split(',').every((c) => hasColumn(db, table, c.trim()));
+  for (const [name, table, columns] of indexes) {
+    if (present(table, columns)) db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON ${table} (${columns})`);
   }
+  // The parent key a mapping's (job_id, worker_id) points at: it keeps a mapping on its job's machine.
+  if (hasColumn(db, 'jobs', 'worker_id')) {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_id_worker_id ON jobs (id, worker_id)');
+  }
+}
+
+function tableExists(db: Database, table: string): boolean {
+  return queryOne(db, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", [table]) != null;
+}
+
+/** True while mappings are still shared between jobs through job_steps (mappings has no job_id yet). */
+export function needsJobMappingsMigration(db: Database): boolean {
+  return tableExists(db, 'mappings') && !hasColumn(db, 'mappings', 'job_id');
+}
+
+/** Columns a mapping keeps when it moves to a job of its own (the schedule, chain and match-mode columns go). */
+const OWNED_MAPPING_COLUMNS =
+  'name, source_path, dest_path, recursive, action_type, conflict_policy, keep_newest, keep_newest_per_extension, ' +
+  'enabled, created_at, updated_at';
+
+/**
+ * Before jobs existed a mapping had its own schedule and could chain into the next one. The first build with jobs
+ * turned every chain head (and every mapping with a schedule) into a job, at startup, once. A database that never
+ * met that build gets the same conversion here, first, so its mappings keep firing exactly as they would have.
+ * Returns the new jobs' steps in order. Raw SQL on purpose: it runs on the old table shape.
+ */
+function convertLegacyChains(db: Database): { jobId: number; mappingId: number }[] {
+  const mappings = queryAll(
+    db,
+    `SELECT id, name, enabled, schedule_type, schedule_interval_minutes, schedule_daily_time, next_mapping_id, worker_id
+     FROM mappings ORDER BY name COLLATE NOCASE`
+  );
+  const byId = new Map(mappings.map((m) => [Number(m.id), m]));
+  const referenced = new Set(mappings.map((m) => m.next_mapping_id).filter((id) => id != null).map(Number));
+  const steps: { jobId: number; mappingId: number }[] = [];
+  for (const mapping of mappings) {
+    const isHead = !referenced.has(Number(mapping.id));
+    const hasOwnSchedule = String(mapping.schedule_type) !== 'manual';
+    if (!isHead && !hasOwnSchedule) continue;
+    const time = mapping.schedule_daily_time ? String(mapping.schedule_daily_time) : null;
+    db.prepare(
+      `INSERT INTO jobs
+        (name, enabled, catch_up, schedule_type, schedule_interval_minutes, schedule_daily_time, schedule_daily_times, worker_id)
+       VALUES (?, ?, 0, ?, ?, ?, ?, ?)`
+    ).run(
+      String(mapping.name),
+      Number(mapping.enabled) ? 1 : 0,
+      String(mapping.schedule_type),
+      mapping.schedule_interval_minutes == null ? null : Number(mapping.schedule_interval_minutes),
+      time,
+      time,
+      String(mapping.worker_id)
+    );
+    const jobId = Number(queryOne(db, 'SELECT last_insert_rowid() AS id')?.id);
+    const visited = new Set<number>();
+    let current: Record<string, unknown> | undefined = mapping;
+    while (current && !visited.has(Number(current.id))) {
+      visited.add(Number(current.id));
+      steps.push({ jobId, mappingId: Number(current.id) });
+      current = current.next_mapping_id != null ? byId.get(Number(current.next_mapping_id)) : undefined;
+    }
+  }
+  return steps;
+}
+
+/**
+ * Gives every mapping exactly one job and a place in it (mappings.job_id, mappings.sort_order), and drops
+ * job_steps and the per-mapping schedule, chain and match-mode columns, which nothing reads any more.
+ *
+ * Every job keeps doing exactly what it did:
+ *   - a job's steps become its own mappings, in the same order, filters included;
+ *   - a mapping used by several jobs stays (same id, so its run history stays with it) with the job of the
+ *     lowest id, at its first place there; every other use gets a full copy with its filters;
+ *   - a mapping in no job is not deleted: it gets a new job of its own, named after it, on its machine, switched
+ *     off and manual (since jobs exist a mapping never ran on its own; see convertLegacyChains for older files);
+ *   - run history rows are left exactly as they are.
+ * One transaction with foreign keys checked at the end, like migrateToWorkers: an error rolls everything back
+ * and the next start tries again. Every machine's schedule version goes up, so each is sent the new schedule.
+ * Idempotent: once mappings has job_id nothing is touched.
+ */
+function migrateToJobOwnedMappings(db: Database): void {
+  if (needsJobMappingsMigration(db)) {
+    repairIntegrity(db);
+    const mappingsSeq = sequenceOf(db, 'mappings');
+
+    beginRebuild(db);
+    try {
+      const migrated = queryOne(db, "SELECT value FROM app_settings WHERE key = 'jobs_migrated'");
+      const legacySteps = String(migrated?.value ?? '') === '1' ? [] : convertLegacyChains(db);
+      const steps = tableExists(db, 'job_steps')
+        ? queryAll(
+            db,
+            `SELECT s.job_id, s.mapping_id FROM job_steps s
+             JOIN jobs j ON j.id = s.job_id
+             JOIN mappings m ON m.id = s.mapping_id
+             ORDER BY s.job_id, s.sort_order, s.id`
+          ).map((row) => ({ jobId: Number(row.job_id), mappingId: Number(row.mapping_id) }))
+        : [];
+      steps.push(...legacySteps);
+
+      const jobWorker = new Map(
+        queryAll(db, 'SELECT id, worker_id FROM jobs').map((row) => [Number(row.id), String(row.worker_id)])
+      );
+      interface Placement {
+        jobId: number;
+        sortOrder: number;
+        workerId: string;
+      }
+      const owned = new Map<number, Placement>();
+      const copies: (Placement & { from: number })[] = [];
+      const nextOrder = new Map<number, number>();
+      for (const step of steps) {
+        const sortOrder = nextOrder.get(step.jobId) ?? 0;
+        nextOrder.set(step.jobId, sortOrder + 1);
+        const placement = { jobId: step.jobId, sortOrder, workerId: jobWorker.get(step.jobId)! };
+        // Steps come by job id, then place: the first use is the lowest job id's.
+        if (!owned.has(step.mappingId)) owned.set(step.mappingId, placement);
+        else copies.push({ ...placement, from: step.mappingId });
+      }
+
+      for (const orphan of queryAll(db, 'SELECT id, name, worker_id FROM mappings ORDER BY id')) {
+        const mappingId = Number(orphan.id);
+        if (owned.has(mappingId)) continue;
+        db.prepare("INSERT INTO jobs (name, enabled, catch_up, schedule_type, worker_id) VALUES (?, 0, 0, 'manual', ?)").run(
+          String(orphan.name),
+          String(orphan.worker_id)
+        );
+        const jobId = Number(queryOne(db, 'SELECT last_insert_rowid() AS id')?.id);
+        owned.set(mappingId, { jobId, sortOrder: 0, workerId: String(orphan.worker_id) });
+      }
+
+      // A mapping's (job_id, worker_id) must name a job and that job's machine.
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_id_worker_id ON jobs (id, worker_id)');
+      db.exec(`CREATE TABLE mappings_new (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                        TEXT NOT NULL,
+    source_path                 TEXT NOT NULL,
+    dest_path                   TEXT NOT NULL,
+    recursive                   INTEGER NOT NULL DEFAULT 0,
+    action_type                 TEXT NOT NULL DEFAULT 'move'
+                                 CHECK (action_type IN ('move','copy','delete','zip','unzip')),
+    conflict_policy             TEXT NOT NULL DEFAULT 'skip'
+                                 CHECK (conflict_policy IN ('overwrite','skip','auto_rename')),
+    keep_newest                 INTEGER,
+    keep_newest_per_extension   INTEGER NOT NULL DEFAULT 0,
+    enabled                     INTEGER NOT NULL DEFAULT 1,
+    created_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    worker_id                   TEXT NOT NULL REFERENCES workers(id),
+    job_id                      INTEGER NOT NULL,
+    sort_order                  INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (job_id, worker_id) REFERENCES jobs(id, worker_id) ON DELETE CASCADE ON UPDATE CASCADE
+  )`);
+      const keep = db.prepare(
+        `INSERT INTO mappings_new (id, ${OWNED_MAPPING_COLUMNS}, worker_id, job_id, sort_order)
+         SELECT id, ${OWNED_MAPPING_COLUMNS}, ?, ?, ? FROM mappings WHERE id = ?`
+      );
+      for (const [mappingId, placement] of owned) {
+        keep.run(placement.workerId, placement.jobId, placement.sortOrder, mappingId);
+      }
+      db.exec('DROP TABLE mappings');
+      db.exec('ALTER TABLE mappings_new RENAME TO mappings');
+      restoreSequence(db, 'mappings', mappingsSeq);
+
+      const copy = db.prepare(
+        `INSERT INTO mappings (${OWNED_MAPPING_COLUMNS}, worker_id, job_id, sort_order)
+         SELECT ${OWNED_MAPPING_COLUMNS}, ?, ?, ? FROM mappings WHERE id = ?`
+      );
+      const copyFilters = db.prepare(
+        `INSERT INTO filter_rules (mapping_id, field, operator, value, sort_order, group_index)
+         SELECT ?, field, operator, value, sort_order, group_index FROM filter_rules WHERE mapping_id = ?
+         ORDER BY sort_order, id`
+      );
+      for (const entry of copies) {
+        copy.run(entry.workerId, entry.jobId, entry.sortOrder, entry.from);
+        const copyId = Number(queryOne(db, 'SELECT last_insert_rowid() AS id')?.id);
+        copyFilters.run(copyId, entry.from);
+      }
+
+      db.exec('DROP TABLE IF EXISTS job_steps');
+      db.exec("INSERT INTO app_settings (key, value) VALUES ('jobs_migrated', '1') ON CONFLICT(key) DO UPDATE SET value = '1'");
+      db.exec('UPDATE workers SET schedule_version = schedule_version + 1');
+      createIndexes(db);
+
+      assertForeignKeysIntact(db, 'job-owned mappings migration');
+      endRebuild(db);
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // the failure that matters is the original one
+      }
+      db.exec('PRAGMA foreign_keys = ON');
+      throw err;
+    }
+  }
+  createIndexes(db);
 }
 
 function initSchema(db: Database): void {
@@ -641,7 +840,10 @@ function initSchema(db: Database): void {
     }
   });
   step('add missing mapping/history columns', () => {
-    addColumnIfMissing(db, 'mappings', 'next_mapping_id', 'next_mapping_id INTEGER REFERENCES mappings(id) ON DELETE SET NULL');
+    // Only the old shape had chains; job-owned mappings (mappings.job_id) do not get the column back.
+    if (!hasColumn(db, 'mappings', 'job_id')) {
+      addColumnIfMissing(db, 'mappings', 'next_mapping_id', 'next_mapping_id INTEGER REFERENCES mappings(id) ON DELETE SET NULL');
+    }
     addColumnIfMissing(
       db,
       'mappings',
@@ -721,6 +923,8 @@ function initSchema(db: Database): void {
     addColumnIfMissing(db, 'workers', 'settings_json', 'settings_json TEXT');
     addColumnIfMissing(db, 'workers', 'settings_reported_at', 'settings_reported_at TEXT');
   });
+  // Must stay last: it rebuilds mappings, copying the columns every step above added.
+  step('job-owned mappings: job_id, sort_order, job_steps dropped', () => migrateToJobOwnedMappings(db));
 }
 
 /**
@@ -777,6 +981,11 @@ export async function initDatabase(dbPath?: string): Promise<Database> {
     if (existing && needsWorkersMigration(db) && copyBeforeWorkersMigration(dbPath, db)) {
       logStartupStep('initDatabase: kept a copy of the database before the workers migration');
     }
+    // The same before mappings move into their jobs. A copy that cannot be made stops the start.
+    if (existing && needsJobMappingsMigration(db)) {
+      const copy = copyBeforeJobMappingsMigration(dbPath, db);
+      if (copy) logStartupStep(`initDatabase: kept a copy of the database before the job-owned mappings migration: ${copy}`);
+    }
     logStartupStep('initDatabase: running initSchema()');
     initSchema(db);
     logStartupStep('initDatabase: initSchema() done, repairing orphaned rows');
@@ -824,10 +1033,15 @@ export function repairIntegrity(db: Database): void {
   transaction(db, () => {
     db.exec('DELETE FROM run_history_files WHERE run_id NOT IN (SELECT id FROM run_history)');
     db.exec('DELETE FROM filter_rules WHERE mapping_id NOT IN (SELECT id FROM mappings)');
-    db.exec(
-      'DELETE FROM job_steps WHERE job_id NOT IN (SELECT id FROM jobs) OR mapping_id NOT IN (SELECT id FROM mappings)'
-    );
-    db.exec('UPDATE mappings SET next_mapping_id = NULL WHERE next_mapping_id NOT IN (SELECT id FROM mappings)');
+    // job_steps and next_mapping_id only exist until the job-owned mappings migration has run.
+    if (tableExists(db, 'job_steps')) {
+      db.exec(
+        'DELETE FROM job_steps WHERE job_id NOT IN (SELECT id FROM jobs) OR mapping_id NOT IN (SELECT id FROM mappings)'
+      );
+    }
+    if (hasColumn(db, 'mappings', 'next_mapping_id')) {
+      db.exec('UPDATE mappings SET next_mapping_id = NULL WHERE next_mapping_id NOT IN (SELECT id FROM mappings)');
+    }
     db.exec('UPDATE run_history SET mapping_id = NULL WHERE mapping_id IS NOT NULL AND mapping_id NOT IN (SELECT id FROM mappings)');
     db.exec('UPDATE run_history SET job_id = NULL WHERE job_id IS NOT NULL AND job_id NOT IN (SELECT id FROM jobs)');
     db.exec(

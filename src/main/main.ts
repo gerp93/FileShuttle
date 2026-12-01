@@ -26,6 +26,7 @@ import { createHandlers } from './api/handlers';
 import { RemoteController } from './remote/controller';
 import { RetentionService } from './services/retention';
 import { Hub } from './hub/hub';
+import { exportDefinitions } from './hub/importDefinitions';
 import { InProcessSystem, startInProcessWorker } from './worker/inProcess';
 import { runSettings } from './settings/appSettings';
 import { getLocalWorkerId } from './database/workers';
@@ -741,7 +742,7 @@ function registerIPCHandlers(): void {
   ipcMain.handle('hubLink:sendDefinitions', async (_, switchOff: boolean) => {
     // Read-only on this app's own data: the mappings and jobs stay exactly where they are.
     return hubLink!.sendDefinitions(
-      { mappings: repo.listMappings(db!), jobs: repo.listJobs(db!) },
+      exportDefinitions(db!),
       { switchOff: switchOff === true }
     );
   });
@@ -804,9 +805,7 @@ app.whenReady().then(async () => {
   try {
     logStep('main: calling initDatabase()');
     db = await initDatabase();
-    logStep('main: initDatabase() returned, calling migrateChainsToJobs()');
-    repo.migrateChainsToJobs(db);
-    logStep('main: migrateChainsToJobs() done, starting retention service');
+    logStep('main: initDatabase() returned, starting retention service');
 
     retention = new RetentionService(db);
     retention.start();

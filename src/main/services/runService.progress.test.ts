@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { Database } from '../database/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RunProgressEvent } from '../../shared/types';
+import { CreateMappingInput, RunProgressEvent } from '../../shared/types';
 import * as repo from '../database/repository';
 import { initDatabase } from '../database/schema';
 import { listTree, makeTempDir, removeDir, writeFile } from '../engine/testUtils';
@@ -35,24 +35,20 @@ afterEach(() => {
 });
 
 function addJobWithFiles(name: string, fileCount: number, steps = 1): number {
-  const mappingIds: number[] = [];
+  const mappings: CreateMappingInput[] = [];
   let from = path.join(root, `${name}-0`);
   for (let i = 0; i < fileCount; i += 1) writeFile(path.join(from, `f${i}.txt`));
   for (let step = 0; step < steps; step += 1) {
     const to = path.join(root, `${name}-${step + 1}`);
-    mappingIds.push(
-      repo.createMapping(db, {
+    mappings.push(
+      ({
         name: `${name} step ${step + 1}`,
         sourcePath: from,
         destPath: to,
         recursive: false,
         conflictPolicy: 'skip',
         enabled: true,
-        scheduleType: 'manual',
-        scheduleIntervalMinutes: null,
-        scheduleDailyTime: null,
         filters: [],
-        nextMappingId: null,
         actionType: 'move',
         keepNewest: null,
         keepNewestPerExtension: false,
@@ -66,7 +62,7 @@ function addJobWithFiles(name: string, fileCount: number, steps = 1): number {
     scheduleType: 'manual',
     scheduleIntervalMinutes: null,
     scheduleDailyTimes: [],
-    mappingIds,
+    mappings,
   });
 }
 

@@ -3,6 +3,7 @@ import type { Database } from '../database/sqlite';
 import {
   FolderRole,
   JobPreview,
+  JobRecord,
   MappingConfig,
   RunAllSummary,
   RunProgressEvent,
@@ -455,25 +456,31 @@ export class Hub {
 
   /** Runs every enabled job in turn. A job that is already running is skipped, not treated as a failure. */
   async runAllEnabled(trigger: 'manual' | 'scheduled' = 'manual'): Promise<RunResult[]> {
-    const results: RunResult[] = [];
+    return (await this.runEnabledJobs(trigger)).map((r) => r.result);
+  }
+
+  private async runEnabledJobs(trigger: 'manual' | 'scheduled'): Promise<{ job: JobRecord; result: RunResult }[]> {
+    const ran: { job: JobRecord; result: RunResult }[] = [];
     for (const job of repo.listJobs(this.db, true)) {
       try {
         const result = await this.runJob(job.id, trigger);
         // A run queued for an offline machine has not happened yet.
-        if (!result.queuedFor) results.push(result);
+        if (!result.queuedFor) ran.push({ job, result });
       } catch (err) {
         if (err instanceof JobAlreadyRunningError) continue;
         throw err;
       }
     }
-    return results;
+    return ran;
   }
 
   async runAll(): Promise<RunAllSummary> {
-    const results = await this.runAllEnabled('manual');
+    const ran = await this.runEnabledJobs('manual');
+    const results = ran.map((r) => r.result);
     return {
       jobCount: results.length,
-      mappingCount: results.reduce((sum, r) => sum + r.fileOutcomes.length, 0),
+      // The mappings of the jobs that ran (a switched-off mapping is skipped by its job).
+      mappingCount: ran.reduce((sum, r) => sum + r.job.steps.filter((step) => step.enabled).length, 0),
       filesMoved: results.reduce((sum, r) => sum + r.filesMoved, 0),
       filesSkipped: results.reduce((sum, r) => sum + r.filesSkipped, 0),
       filesErrored: results.reduce((sum, r) => sum + r.filesErrored, 0),

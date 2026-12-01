@@ -4,7 +4,6 @@ import { setUserDataDir } from '../main/appPaths';
 import { setStartupLogToFile, logStartupStep } from '../main/startupLog';
 import { configureLinuxTrash } from '../main/engine/freedesktopTrash';
 import { flushDatabase, initDatabase } from '../main/database/schema';
-import * as repo from '../main/database/repository';
 import type { Database } from '../main/database/sqlite';
 import { getLocalWorkerId } from '../main/database/workers';
 import { createHandlers } from '../main/api/handlers';
@@ -53,7 +52,6 @@ export async function startServer(
 ): Promise<RunningServer> {
   const dbPath = prepareDataDir(config);
   const db = await initDatabase(dbPath);
-  repo.migrateChainsToJobs(db);
 
   const retention = new RetentionService(db);
   retention.start();

@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { MAX_DAILY_TIMES, validateJobInput } from '../../shared/schedule';
-import { CreateJobInput, MappingRecord, WorkerInfo } from '../../shared/types';
+import { CreateJobInput, CreateMappingInput, JobMappingInput, StepPreview, WorkerInfo } from '../../shared/types';
+import MappingFields, {
+  draftFromRecord,
+  draftSummary,
+  draftToInput,
+  duplicateDraft,
+  emptyDraft,
+  type MappingDraft,
+} from '../components/MappingFields';
+import PreviewDialog from '../components/PreviewDialog';
 import { errorMessage } from '../utils/errors';
 
 const SCHEDULE_TYPES = [
@@ -23,15 +32,26 @@ export default function JobEditor() {
   const [scheduleType, setScheduleType] = useState<'manual' | 'interval' | 'daily_at' | 'watch'>('manual');
   const [intervalMinutes, setIntervalMinutes] = useState('30');
   const [dailyTimes, setDailyTimes] = useState<string[]>(['09:00']);
-  const [mappingIds, setMappingIds] = useState<number[]>([]);
-  const [allMappings, setAllMappings] = useState<MappingRecord[]>([]);
+  const [drafts, setDrafts] = useState<MappingDraft[]>(() => (id ? [] : [emptyDraft()]));
+  // The rows shown open. A new job's first mapping starts open; saved ones start folded.
+  const [open, setOpen] = useState<Set<string>>(() => new Set(drafts.map((d) => d.key)));
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
-  const [addId, setAddId] = useState('');
+  const [workerId, setWorkerId] = useState<string | null>(null);
+  const [savedWorkerId, setSavedWorkerId] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [preview, setPreview] = useState<{ title: string; step: StepPreview } | null>(null);
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    void window.fileshuttleAPI.mappings.list().then(setAllMappings);
-    void window.fileshuttleAPI.workers.list().then(setWorkers, () => undefined);
+    void window.fileshuttleAPI.workers.list().then(
+      (list) => {
+        setWorkers(list);
+        // A new job starts on this computer (the local machine) unless another is picked.
+        setWorkerId((current) => current ?? list.find((w) => w.kind === 'local')?.id ?? null);
+      },
+      () => undefined
+    );
     if (jobId) {
       void window.fileshuttleAPI.jobs.get(jobId).then((record) => {
         if (!record) return;
@@ -41,16 +61,74 @@ export default function JobEditor() {
         setScheduleType(record.scheduleType);
         setIntervalMinutes(String(record.scheduleIntervalMinutes ?? 30));
         setDailyTimes(record.scheduleDailyTimes.length ? record.scheduleDailyTimes : ['09:00']);
-        setMappingIds(record.steps.map((s) => s.id));
+        setWorkerId(record.workerId);
+        setSavedWorkerId(record.workerId);
+        setDrafts(record.steps.map(draftFromRecord));
+        setOpen(new Set());
       });
     }
   }, [jobId]);
 
-  const byId = (mappingId: number) => allMappings.find((m) => m.id === mappingId);
+  const selected = workers.find((w) => w.id === workerId) ?? null;
+  const machineName = (wid: string | null) => workers.find((w) => w.id === wid)?.name ?? '';
 
-  const buildInput = (): CreateJobInput | null => {
+  const update = (key: string, draft: MappingDraft) => setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
+  const toggle = (key: string) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  const addMapping = () => {
+    const draft = emptyDraft();
+    setDrafts((list) => [...list, draft]);
+    setOpen((current) => new Set(current).add(draft.key));
+  };
+  const duplicate = (index: number) => {
+    const copy = duplicateDraft(drafts[index]);
+    setDrafts((list) => [...list.slice(0, index + 1), copy, ...list.slice(index + 1)]);
+    setOpen((current) => new Set(current).add(copy.key));
+  };
+  const remove = (index: number) => setDrafts((list) => list.filter((_, i) => i !== index));
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= drafts.length) return;
+    const next = [...drafts];
+    [next[index], next[target]] = [next[target], next[index]];
+    setDrafts(next);
+  };
+
+  const label = (index: number) => {
+    const n = drafts[index].name.trim();
+    return `Mapping ${index + 1}${n ? ` (${n})` : ''}`;
+  };
+
+  /** Folder problems that could never work (a file, a malformed path). A folder that merely isn't there only warns. */
+  const hardFolderProblem = async (input: CreateMappingInput): Promise<string | null> => {
+    const checks: Array<[string, string, 'source' | 'destination']> = [['Source folder', input.sourcePath, 'source']];
+    if (input.actionType !== 'delete') checks.push(['Destination folder', input.destPath, 'destination']);
+    for (const [what, folder, role] of checks) {
+      const result = await window.fileshuttleAPI.dialogs.checkFolder(folder, role, workerId);
+      if (result.status === 'invalid' || result.status === 'not_folder') return `${what}: ${result.message}`;
+    }
+    return null;
+  };
+
+  const buildInput = async (): Promise<CreateJobInput | null> => {
     const intervalText = intervalMinutes.trim();
+    const mappings: JobMappingInput[] = [];
+    for (let i = 0; i < drafts.length; i += 1) {
+      const built = draftToInput(drafts[i], workerId);
+      if ('error' in built) {
+        setOpen((current) => new Set(current).add(drafts[i].key));
+        setError(`${label(i)}: ${built.error}`);
+        return null;
+      }
+      mappings.push({ ...built.input, id: drafts[i].id });
+    }
     const input: CreateJobInput = {
+      workerId: workerId ?? undefined,
       name: name.trim(),
       enabled,
       catchUp: scheduleType !== 'manual' && catchUp,
@@ -59,59 +137,66 @@ export default function JobEditor() {
       scheduleIntervalMinutes:
         scheduleType === 'interval' ? (/^\d+$/.test(intervalText) ? parseInt(intervalText, 10) : NaN) : null,
       scheduleDailyTimes: scheduleType === 'daily_at' ? dailyTimes.map((t) => t.trim()) : [],
-      mappingIds,
+      mappings,
     };
-
     const problem = validateJobInput(input);
     if (problem) {
       setError(problem);
       return null;
+    }
+    for (let i = 0; i < mappings.length; i += 1) {
+      const folderProblem = await hardFolderProblem(mappings[i]);
+      if (folderProblem) {
+        setOpen((current) => new Set(current).add(drafts[i].key));
+        setError(`${label(i)}: ${folderProblem}`);
+        return null;
+      }
     }
     setError('');
     return input;
   };
 
   const save = async () => {
-    const input = buildInput();
-    if (!input) return;
+    setSaving(true);
     try {
-      if (isNew) {
-        await window.fileshuttleAPI.jobs.create(input);
-      } else {
-        await window.fileshuttleAPI.jobs.update(jobId!, input);
-      }
+      const input = await buildInput();
+      if (!input) return;
+      if (isNew) await window.fileshuttleAPI.jobs.create(input);
+      else await window.fileshuttleAPI.jobs.update(jobId!, input);
+      navigate('/');
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Previews one mapping as it stands in the form -- no need to save first.
+  const openPreview = async (index: number) => {
+    const draft = drafts[index];
+    const built = draftToInput(draft, workerId);
+    if ('error' in built) {
+      setError(`${label(index)}: ${built.error}`);
       return;
     }
-    navigate('/');
+    const folderProblem = await hardFolderProblem(built.input);
+    if (folderProblem) {
+      setError(`${label(index)}: ${folderProblem}`);
+      return;
+    }
+    setPreviewing(draft.key);
+    try {
+      setPreview({ title: `Preview: ${draft.name.trim() || 'this mapping'}`, step: await window.fileshuttleAPI.mappings.previewInput(built.input) });
+      setError('');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setPreviewing(null);
+    }
   };
 
-  const addMapping = () => {
-    const idToAdd = parseInt(addId, 10);
-    if (!idToAdd || mappingIds.includes(idToAdd)) return;
-    setMappingIds([...mappingIds, idToAdd]);
-    setAddId('');
-  };
-
-  const move = (index: number, delta: number) => {
-    const next = [...mappingIds];
-    const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    [next[index], next[target]] = [next[target], next[index]];
-    setMappingIds(next);
-  };
-
-  // A job runs on one machine, so once a mapping is in it only that machine's mappings can be added.
-  const jobWorkerId = mappingIds.map((mid) => byId(mid)?.workerId).find((w) => w !== undefined) ?? null;
-  const machineName = (workerId: string) => workers.find((w) => w.id === workerId)?.name ?? '';
   const severalMachines = workers.length > 1;
-  const available = allMappings.filter(
-    (m) => !mappingIds.includes(m.id) && (jobWorkerId === null || m.workerId === jobWorkerId)
-  );
-  const hiddenOther = allMappings.filter(
-    (m) => !mappingIds.includes(m.id) && jobWorkerId !== null && m.workerId !== jobWorkerId
-  ).length;
+  const moving = !isNew && savedWorkerId !== null && workerId !== savedWorkerId;
 
   return (
     <div>
@@ -122,12 +207,30 @@ export default function JobEditor() {
         <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
       </label>
 
+      {severalMachines && (
+        <label className="field" style={{ marginBottom: 12 }}>
+          Machine (the computer that runs this job, and whose folders its mappings use)
+          <select value={workerId ?? ''} onChange={(e) => setWorkerId(e.target.value)}>
+            {workers.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+                {w.kind === 'remote' && !w.online ? ' (offline)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {moving && (
+        <p className="muted" style={{ marginBottom: 12 }}>
+          Saving moves this job and all of its mappings from {machineName(savedWorkerId)} to {machineName(workerId)}.
+          Check that the folders below exist on {machineName(workerId)}.
+        </p>
+      )}
+
       <div className="switch-row" style={{ marginBottom: 12 }}>
         <input type="checkbox" id="job-enabled" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         <label htmlFor="job-enabled">Enabled</label>
       </div>
-
-      <hr className="divider" />
 
       <label className="field" style={{ marginBottom: 12 }}>
         Schedule
@@ -205,55 +308,57 @@ export default function JobEditor() {
 
       <div className="page-header">
         <span>Mappings (run in this order)</span>
-        <Link to="/editor">
-          <button className="text">New Mapping</button>
-        </Link>
+        <button className="text" onClick={addMapping}>Add mapping</button>
       </div>
 
-      {!allMappings.length && (
-        <p className="muted">No mappings yet. Create a mapping first, then add it here.</p>
-      )}
+      {!drafts.length && <p className="muted">No mappings yet. Add one: a job runs its mappings in order.</p>}
 
-      {mappingIds.map((mappingId, i) => {
-        const mapping = byId(mappingId);
+      {drafts.map((draft, i) => {
+        const isOpen = open.has(draft.key);
         return (
-          <div key={`${mappingId}-${i}`} className="filter-row" style={{ alignItems: 'center' }}>
-            <span className="muted" style={{ width: 24 }}>{i + 1}.</span>
-            <span className="grow">{mapping?.name ?? `Mapping #${mappingId} (deleted)`}</span>
-            <button className="text" onClick={() => move(i, -1)} disabled={i === 0} title="Move up">↑</button>
-            <button className="text" onClick={() => move(i, 1)} disabled={i === mappingIds.length - 1} title="Move down">↓</button>
-            <button className="text danger" onClick={() => setMappingIds(mappingIds.filter((_, j) => j !== i))}>✕</button>
+          <div key={draft.key} className="card" style={{ marginBottom: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                className="text"
+                onClick={() => toggle(draft.key)}
+                style={{ padding: 0 }}
+                aria-expanded={isOpen}
+                title={isOpen ? 'Fold' : 'Edit this mapping'}
+              >
+                {isOpen ? '▲' : '▼'}
+              </button>
+              <span className="muted" style={{ width: 24 }}>{i + 1}.</span>
+              <div className="grow" style={{ minWidth: 0, cursor: 'pointer' }} onClick={() => toggle(draft.key)}>
+                <div>
+                  {draft.name.trim() || 'New mapping'}
+                  {!draft.enabled && <span className="muted"> (off, skipped)</span>}
+                </div>
+                {!isOpen && <div className="muted" style={{ overflowWrap: 'anywhere' }}>{draftSummary(draft)}</div>}
+              </div>
+              <button className="text" onClick={() => move(i, -1)} disabled={i === 0} title="Move up">↑</button>
+              <button className="text" onClick={() => move(i, 1)} disabled={i === drafts.length - 1} title="Move down">↓</button>
+              <button className="text" onClick={() => duplicate(i)} title="Duplicate this mapping">⧉</button>
+              <button className="text danger" onClick={() => remove(i)} title="Remove this mapping from the job">✕</button>
+            </div>
+            {isOpen && (
+              <div style={{ marginTop: 12 }}>
+                <MappingFields
+                  draft={draft}
+                  onChange={(next) => update(draft.key, next)}
+                  workerId={workerId}
+                  remote={selected?.kind === 'remote'}
+                />
+                <button className="outline" onClick={() => void openPreview(i)} disabled={previewing !== null}>
+                  {previewing === draft.key ? 'Checking...' : 'Preview this mapping'}
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
 
-      {available.length > 0 && (
-        <div className="field-row" style={{ marginTop: 12 }}>
-          <label className="field grow">
-            Add mapping
-            <select value={addId} onChange={(e) => setAddId(e.target.value)}>
-              <option value="">Choose a mapping…</option>
-              {available.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                  {severalMachines ? ` (${machineName(m.workerId)})` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button className="outline" onClick={addMapping} disabled={!addId}>Add</button>
-        </div>
-      )}
-
-      {severalMachines && jobWorkerId !== null && (
-        <p className="muted" style={{ marginTop: 8 }}>
-          This job runs on {machineName(jobWorkerId)}, so only that machine&apos;s mappings can be added
-          {hiddenOther > 0 ? ` (${hiddenOther} on other machines are not shown)` : ''}.
-        </p>
-      )}
-
       <p className="muted" style={{ marginTop: 8 }}>
-        The same mapping can be reused in other jobs. Removing it here does not delete the mapping.
+        Each mapping belongs to this job only. Removing one here deletes it when you save; its past runs stay in History.
       </p>
 
       <hr className="divider" />
@@ -261,9 +366,13 @@ export default function JobEditor() {
       {error && <p className="error-text">{error}</p>}
 
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="primary" onClick={() => void save()}>Save</button>
+        <button className="primary" onClick={() => void save()} disabled={saving}>
+          {saving ? 'Saving...' : 'Save'}
+        </button>
         <button className="outline" onClick={() => navigate('/')}>Cancel</button>
       </div>
+
+      {preview && <PreviewDialog title={preview.title} steps={[preview.step]} onClose={() => setPreview(null)} />}
     </div>
   );
 }
