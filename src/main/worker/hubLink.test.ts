@@ -77,17 +77,17 @@ function newLink(): HubLink {
 }
 
 function addPcJob(name: string, src: string, dest: string, lastRunAt: string | null): { mappingId: number; jobId: number } {
-  const mappingId = repo.createMapping(pc, {
+  const mapping = {
     name: `${name} step`, sourcePath: src, destPath: dest, recursive: false, conflictPolicy: 'skip', enabled: true,
-    scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null,
+    filters: [],
     actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
-  });
+  } as const;
   const jobId = repo.createJob(pc, {
     name, enabled: true, catchUp: true, scheduleType: 'daily_at', scheduleIntervalMinutes: null, scheduleDailyTimes: ['04:00'],
-    mappingIds: [mappingId],
+    mappings: [mapping],
   });
   if (lastRunAt) repo.setJobLastRun(pc, jobId, lastRunAt);
-  return { mappingId, jobId };
+  return { mappingId: repo.getJob(pc, jobId)!.steps[0].id, jobId };
 }
 
 describe('the desktop app as a worker for a hub', () => {

@@ -24,9 +24,6 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
         <NavLink to="/" className={({ isActive }) => `nav-button${isActive ? ' active' : ''}`} title="Jobs" end>
           📋
         </NavLink>
-        <NavLink to="/mappings" className={({ isActive }) => `nav-button${isActive ? ' active' : ''}`} title="Mappings">
-          📁
-        </NavLink>
         <NavLink to="/history" className={({ isActive }) => `nav-button${isActive ? ' active' : ''}`} title="History">
           📜
         </NavLink>

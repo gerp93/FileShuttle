@@ -9,6 +9,7 @@ import { STATEMENTS, initDatabase } from './schema';
 import { Database, openDatabase } from './sqlite';
 import * as repo from './repository';
 import { getScheduleVersion, listWorkers } from './workers';
+import { jobInput, LEGACY_JOB_STEPS, mappingInput as moveMapping } from './testUtils';
 
 vi.mock('../dbLocation', () => ({ getEffectiveDbPath: () => '' }));
 vi.mock('../startupLog', () => ({ logStartupStep: () => undefined }));
@@ -35,6 +36,7 @@ function writeLegacyDatabase(): void {
   const legacy = openDatabase(dbPath);
   legacy.exec('PRAGMA foreign_keys = ON');
   for (const statement of STATEMENTS) legacy.exec(statement);
+  legacy.exec(LEGACY_JOB_STEPS);
   legacy.exec("INSERT INTO mappings (id, name, source_path, dest_path) VALUES (1, 'one', '/in', '/mid'), (2, 'two', '/mid', '/out')");
   legacy.exec('UPDATE mappings SET next_mapping_id = 2 WHERE id = 1');
   legacy.exec("INSERT INTO filter_rules (mapping_id, field, operator, value) VALUES (1, 'extension', 'equals', 'pdf')");
@@ -49,7 +51,7 @@ function writeLegacyDatabase(): void {
   legacy.exec(
     "INSERT INTO run_history_files (run_id, source_path, dest_path, outcome) VALUES (10, '/in/a', '/mid/a', 'moved'), (10, '/in/b', '/mid/b', 'moved')"
   );
-  legacy.exec("INSERT INTO app_settings (key, value) VALUES ('theme', 'hacker')");
+  legacy.exec("INSERT INTO app_settings (key, value) VALUES ('theme', 'hacker'), ('jobs_migrated', '1')");
   legacy.close();
 }
 
@@ -74,9 +76,12 @@ describe('workers migration', () => {
 
     // Ids, links and file rows survived the rebuild.
     expect(queryAll(db, 'SELECT id FROM mappings ORDER BY id').map((r) => r.id)).toEqual([1, 2]);
-    expect(queryOne(db, 'SELECT next_mapping_id FROM mappings WHERE id = 1')?.next_mapping_id).toBe(2);
+    // Both mappings are job 7's own now, in the order its steps had.
+    expect(queryAll(db, 'SELECT id, job_id, sort_order FROM mappings ORDER BY id')).toEqual([
+      { id: 1, job_id: 7, sort_order: 0 },
+      { id: 2, job_id: 7, sort_order: 1 },
+    ]);
     expect(queryOne(db, 'SELECT COUNT(*) AS c FROM filter_rules')?.c).toBe(1);
-    expect(queryAll(db, 'SELECT mapping_id FROM job_steps WHERE job_id = 7 ORDER BY sort_order').map((r) => r.mapping_id)).toEqual([1, 2]);
     expect(queryOne(db, 'SELECT undone_by_run_id FROM run_history WHERE id = 10')?.undone_by_run_id).toBe(11);
     expect(queryOne(db, 'SELECT COUNT(*) AS c FROM run_history_files WHERE run_id = 10')?.c).toBe(2);
     expect(queryOne(db, "SELECT value FROM app_settings WHERE key = 'theme'")?.value).toBe('hacker');
@@ -98,11 +103,7 @@ describe('workers migration', () => {
       status: 'success',
     });
     expect(newRun).toBe(12);
-    const mappingId = repo.createMapping(db, {
-      name: 'three', sourcePath: '/x', destPath: '/y', recursive: false, conflictPolicy: 'skip', enabled: true,
-      scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null,
-      actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
-    });
+    const mappingId = repo.addMapping(db, 7, moveMapping('three', '/x', '/y'));
     expect(mappingId).toBe(3);
   });
 
@@ -117,7 +118,7 @@ describe('workers migration', () => {
       ['mappings', 'worker_id'], ['jobs', 'worker_id'], ['run_history', 'worker_id'],
       ['run_history', 'mapping_id'], ['run_history', 'job_id'], ['run_history', 'undone_by_run_id'],
       ['run_history', 'triggered_by_run_id'], ['run_history_files', 'run_id'], ['filter_rules', 'mapping_id'],
-      ['job_steps', 'job_id'], ['job_steps', 'mapping_id'], ['mappings', 'next_mapping_id'],
+      ['mappings', 'job_id'],
     ]) {
       expect(has(table, column), `${table}.${column}`).toBe(true);
     }
@@ -209,52 +210,46 @@ describe('run_uid', () => {
 });
 
 describe('schedule_version', () => {
-  it('goes up by one for every change to a mapping, job, step, filter or schedule of the worker, and not for reads or last-run marks', async () => {
+  it('goes up by one for every change to a job, its mappings, filters or schedule of the worker, and not for reads or last-run marks', async () => {
     db = await initDatabase(dbPath);
     const d = db;
     const workerId = listWorkers(d)[0].id;
     const version = () => getScheduleVersion(d, workerId);
     const start = version();
-    const mappingInput = {
-      name: 'm', sourcePath: '/a', destPath: '/b', recursive: false, conflictPolicy: 'skip' as const, enabled: true,
-      scheduleType: 'manual' as const, scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [],
-      nextMappingId: null, actionType: 'move' as const, keepNewest: null, keepNewestPerExtension: false,
-    };
+    const mapping = moveMapping('m', '/a', '/b');
 
-    const mappingId = repo.createMapping(d, mappingInput);
-    expect(version()).toBe(start + 1);
+    const jobId = repo.createJob(d, jobInput('j', [mapping]));
+    expect(version()).toBe(start + 1); // the job and its mappings, one change
+    const mappingId = repo.getJob(d, jobId)!.steps[0].id;
 
-    repo.updateMapping(d, mappingId, {
-      ...mappingInput,
-      filters: [{ field: 'extension', operator: 'equals', value: 'txt', group: 0 }],
-    });
+    repo.updateMapping(d, mappingId, { ...mapping, filters: [{ field: 'extension', operator: 'equals', value: 'txt', group: 0 }] });
     expect(version()).toBe(start + 2); // the filter change is part of the same update
 
-    repo.setMappingEnabled(d, mappingId, false);
+    const second = repo.addMapping(d, jobId, moveMapping('n', '/c', '/d'));
     expect(version()).toBe(start + 3);
 
-    const jobId = repo.createJob(d, {
-      name: 'j', enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [],
-      mappingIds: [mappingId],
-    });
-    expect(version()).toBe(start + 4); // the job and its steps, one change
+    repo.reorderMappings(d, jobId, [second, mappingId]);
+    expect(version()).toBe(start + 4);
 
-    repo.updateJob(d, jobId, {
-      name: 'j', enabled: true, scheduleType: 'interval', scheduleIntervalMinutes: 5, scheduleDailyTimes: [], mappingIds: [mappingId],
-    });
+    repo.removeMapping(d, second);
     expect(version()).toBe(start + 5);
 
-    repo.setJobEnabled(d, jobId, false);
+    repo.updateJob(d, jobId, { ...jobInput('j', [{ ...mapping, id: mappingId }]), scheduleType: 'interval', scheduleIntervalMinutes: 5 });
     expect(version()).toBe(start + 6);
+
+    repo.setJobEnabled(d, jobId, false);
+    expect(version()).toBe(start + 7);
 
     repo.listJobs(d);
     repo.listMappings(d);
     repo.setJobLastRun(d, jobId, new Date().toISOString());
-    expect(version()).toBe(start + 6); // reading, and a run finishing, change no schedule
+    expect(version()).toBe(start + 7); // reading, and a run finishing, change no schedule
 
-    repo.deleteJob(d, jobId);
-    expect(version()).toBe(start + 7);
-    repo.deleteMapping(d, mappingId);
+    const copy = repo.cloneJob(d, jobId, 'copy');
     expect(version()).toBe(start + 8);
+    repo.deleteJob(d, copy);
+    expect(version()).toBe(start + 9);
+    repo.deleteJob(d, jobId);
+    expect(version()).toBe(start + 10);
   });
 });

@@ -89,22 +89,16 @@ linuxOnly('headless server (all)', () => {
 
     const src = path.join(root, 'inbox');
     writeFile(path.join(src, 'old.txt'), 'precious');
-    const mapping = await (
-      await post(
-        '/api/rpc/mappings:create',
-        [{
-          name: 'cleanup', sourcePath: src, destPath: '', recursive: false, conflictPolicy: 'skip', enabled: true,
-          scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null,
-          actionType: 'delete', keepNewest: null, keepNewestPerExtension: false,
-        }],
-        cookie
-      )
-    ).json();
-    expect(mapping.ok).toBe(true);
     const job = await (
       await post(
         '/api/rpc/jobs:create',
-        [{ name: 'cleanup job', enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappingIds: [mapping.result] }],
+        [{
+          name: 'cleanup job', enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [],
+          mappings: [{
+            name: 'cleanup', sourcePath: src, destPath: '', recursive: false, conflictPolicy: 'skip', enabled: true,
+            filters: [], actionType: 'delete', keepNewest: null, keepNewestPerExtension: false,
+          }],
+        }],
         cookie
       )
     ).json();

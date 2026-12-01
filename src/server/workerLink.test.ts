@@ -34,6 +34,7 @@ beforeEach(() => {
   setDefaultTrash(null);
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   worker?.stop();
   worker = null;
   await hub?.stop();
@@ -91,6 +92,8 @@ linuxOnly('a remote worker over a real socket', () => {
     await expect(pairWorker(workerConfig, { hubUrl: base(), code })).rejects.toThrow(/not valid/);
 
     const config2 = loadWorkerConfig({ FILESHUTTLE_WORKER_DATA_DIR: path.join(root, 'worker'), FILESHUTTLE_WORKER_ALLOWED_FOLDERS: allowed });
+    // A server worker reports the folders it reads from its environment, so the hub can check a mapping when it is saved.
+    vi.stubEnv('FILESHUTTLE_WORKER_ALLOWED_FOLDERS', allowed);
     const start = async () =>
       startWorker(config2, () => undefined, { backoffStartMs: 50, backoffMaxMs: 200, heartbeat: false });
     worker = await start();
@@ -103,13 +106,14 @@ linuxOnly('a remote worker over a real socket', () => {
     const dest = path.join(allowed, 'out');
     writeFile(path.join(src, 'a.txt'), 'A');
     const mapping = (name: string, from: string, to: string) => ({
-      name, sourcePath: from, destPath: to, recursive: false, conflictPolicy: 'skip', enabled: true, scheduleType: 'manual',
-      scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null, actionType: 'move', keepNewest: null,
-      keepNewestPerExtension: false, workerId: paired.workerId,
+      name, sourcePath: from, destPath: to, recursive: false, conflictPolicy: 'skip', enabled: true,
+      filters: [], actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
     });
-    const job = (name: string, mappingId: number) => ({ name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappingIds: [mappingId] });
-    const mappingId = await rpc('mappings:create', [mapping('shuttle', src, dest)], cookie);
-    const jobId = await rpc('jobs:create', [job('shuttle job', mappingId)], cookie);
+    const job = (name: string, m: ReturnType<typeof mapping>) => ({
+      name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], workerId: paired.workerId, mappings: [m],
+    });
+    const jobId = await rpc('jobs:create', [job('shuttle job', mapping('shuttle', src, dest))], cookie);
+    expect((await rpc('jobs:get', [jobId], cookie)).steps).toMatchObject([{ name: 'shuttle', workerId: paired.workerId }]);
     await until(async () => (await rpc('jobs:getStats', [jobId], cookie)) !== undefined && true, 'stats');
     await new Promise((r) => setTimeout(r, 200)); // the schedule reaches the worker
     const result = await rpc('jobs:run', [jobId], cookie);
@@ -124,10 +128,13 @@ linuxOnly('a remote worker over a real socket', () => {
     expect(listing.folders.map((f: { path: string }) => f.path)).toEqual([allowed]);
     expect((await rpc('dialogs:checkFolder', [forbidden, 'source', paired.workerId], cookie)).status).toBe('invalid');
 
-    // A mapping outside the allowed folders is refused on that machine, not run.
+    // A mapping outside the allowed folders is refused when it is saved (the hub knows what the machine allows)...
     writeFile(path.join(forbidden, 'secret.txt'), 'S');
-    const badMapping = await rpc('mappings:create', [mapping('bad', forbidden, path.join(allowed, 'x'))], cookie);
-    const badJob = await rpc('jobs:create', [job('bad job', badMapping)], cookie);
+    await expect(rpc('jobs:create', [job('bad job', mapping('bad', forbidden, path.join(allowed, 'x')))], cookie)).rejects.toThrow(/outside the folders/);
+    await expect(rpc('jobs:addMapping', [jobId, mapping('bad', forbidden, path.join(allowed, 'x'))], cookie)).rejects.toThrow(/outside the folders/);
+    // ...and the machine itself still refuses one it is sent anyway (saved before it reported its settings).
+    hub!.db.prepare('UPDATE workers SET settings_json = NULL, settings_reported_at = NULL WHERE id = ?').run(paired.workerId);
+    const badJob = await rpc('jobs:create', [job('bad job', mapping('bad', forbidden, path.join(allowed, 'x')))], cookie);
     await new Promise((r) => setTimeout(r, 200));
     await rpc('jobs:run', [badJob], cookie);
     expect(listTree(forbidden)).toEqual(['secret.txt']);
@@ -154,8 +161,6 @@ linuxOnly('a remote worker over a real socket', () => {
     await expect(rpc('workers:remove', [paired.workerId], cookie)).rejects.toThrow(/still has/);
     await rpc('jobs:delete', [jobId], cookie);
     await rpc('jobs:delete', [badJob], cookie);
-    await rpc('mappings:delete', [mappingId], cookie);
-    await rpc('mappings:delete', [badMapping], cookie);
     await rpc('workers:remove', [paired.workerId], cookie);
     await until(async () => !worker!.transport.connected, 'the worker to be cut off');
     expect((await rpc('workers:list', [], cookie)).map((w: { id: string }) => w.id)).not.toContain(paired.workerId);

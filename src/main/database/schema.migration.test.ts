@@ -5,6 +5,8 @@ import { makeTempDir, removeDir } from '../engine/testUtils';
 import { queryAll, run } from './dbHelpers';
 import * as repo from './repository';
 import { initDatabase } from './schema';
+import { jobInput, mappingInput } from './testUtils';
+import type { CreateMappingInput } from '../../shared/types';
 
 vi.mock('../dbLocation', () => ({ getEffectiveDbPath: () => '' }));
 vi.mock('../startupLog', () => ({ logStartupStep: () => undefined }));
@@ -23,6 +25,13 @@ afterEach(() => {
   removeDir(dir);
 });
 
+/** Saves a mapping as the only mapping of a new job (every mapping belongs to a job) and returns its id. */
+function createMapping(d: Database, input: CreateMappingInput): number {
+  const jobId = repo.createJob(d, jobInput(`job of ${input.name}`, [input]));
+  return repo.getJob(d, jobId)!.steps[0].id;
+}
+const oneMapping = () => [mappingInput('m', 'C:\\in', 'C:\\out')];
+
 const columnsOf = (d: Database, table: string) => queryAll(d, `PRAGMA table_info(${table})`).map((r) => String(r.name));
 
 describe('job catch-up columns', () => {
@@ -34,29 +43,13 @@ describe('job catch-up columns', () => {
   it('are added to an existing database without losing its jobs', async () => {
     // Build a database the way the previous release left it: jobs without the new columns.
     db = await initDatabase(dbPath);
-    const mappingId = repo.createMapping(db, {
-      name: 'm',
-      sourcePath: 'C:\\in',
-      destPath: 'C:\\out',
-      recursive: false,
-      conflictPolicy: 'skip',
-      enabled: true,
-      scheduleType: 'manual',
-      scheduleIntervalMinutes: null,
-      scheduleDailyTime: null,
-      filters: [],
-      nextMappingId: null,
-      actionType: 'move',
-      keepNewest: null,
-      keepNewestPerExtension: false,
-    });
     const jobId = repo.createJob(db, {
       name: 'legacy job',
       enabled: true,
       scheduleType: 'interval',
       scheduleIntervalMinutes: 15,
       scheduleDailyTimes: [],
-      mappingIds: [mappingId],
+      mappings: oneMapping(),
     });
     db.exec('ALTER TABLE jobs DROP COLUMN catch_up');
     db.exec('ALTER TABLE jobs DROP COLUMN last_run_at');
@@ -82,7 +75,7 @@ describe('job catch-up persistence', () => {
       scheduleType: 'daily_at',
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: ['09:00'],
-      mappingIds: [],
+      mappings: oneMapping(),
     });
     expect(repo.getJob(db, jobId)).toMatchObject({ catchUp: true, lastRunAt: null });
 
@@ -96,7 +89,7 @@ describe('job catch-up persistence', () => {
       scheduleType: 'daily_at',
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: ['09:00'],
-      mappingIds: [],
+      mappings: oneMapping(),
     });
     const updated = repo.getJob(db, jobId)!;
     expect(updated.catchUp).toBe(false);
@@ -112,7 +105,7 @@ describe('job catch-up persistence', () => {
       scheduleType: 'manual',
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: [],
-      mappingIds: [],
+      mappings: oneMapping(),
     });
     expect(repo.getJob(db, jobId)?.catchUp).toBe(false);
     run(db, 'SELECT 1');
@@ -128,7 +121,7 @@ describe('job daily times', () => {
       scheduleType: 'daily_at' as const,
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: ['17:00', '09:00', '09:00'],
-      mappingIds: [],
+      mappings: oneMapping(),
     };
     const jobId = repo.createJob(db, input);
     expect(repo.getJob(db, jobId)?.scheduleDailyTimes).toEqual(['09:00', '17:00']);
@@ -145,7 +138,7 @@ describe('job daily times', () => {
       scheduleType: 'daily_at',
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: ['08:15'],
-      mappingIds: [],
+      mappings: oneMapping(),
     });
     db.exec('ALTER TABLE jobs DROP COLUMN schedule_daily_times');
     db.close();
@@ -162,10 +155,6 @@ describe('filter groups', () => {
     recursive: false,
     conflictPolicy: 'skip' as const,
     enabled: true,
-    scheduleType: 'manual' as const,
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
-    nextMappingId: null,
     actionType: 'move' as const,
     keepNewest: null,
     keepNewestPerExtension: false,
@@ -174,15 +163,16 @@ describe('filter groups', () => {
 
   it('round-trip, tidied into consecutive groups', async () => {
     db = await initDatabase(dbPath);
-    const id = repo.createMapping(db, { ...baseInput, name: 'm', filters: [ext('a', 4), ext('b', 9), ext('c', 4)] });
+    const id = createMapping(db, { ...baseInput, name: 'm', filters: [ext('a', 4), ext('b', 9), ext('c', 4)] });
     expect(repo.getMapping(db, id)?.filters.map((f) => [f.value, f.group])).toEqual([['a', 0], ['c', 0], ['b', 1]]);
   });
 
   it('keep what the old match-ALL / match-ANY switch meant', async () => {
     db = await initDatabase(dbPath);
-    const all = repo.createMapping(db, { ...baseInput, name: 'all', filters: [ext('a', 0), ext('b', 1), ext('c', 2)] });
-    const any = repo.createMapping(db, { ...baseInput, name: 'any', filters: [ext('a', 0), ext('b', 0), ext('c', 0)] });
+    const all = createMapping(db, { ...baseInput, name: 'all', filters: [ext('a', 0), ext('b', 1), ext('c', 2)] });
+    const any = createMapping(db, { ...baseInput, name: 'any', filters: [ext('a', 0), ext('b', 0), ext('c', 0)] });
     // Rewind to the previous release's shape: a mode per mapping, no group column.
+    db.exec("ALTER TABLE mappings ADD COLUMN filter_match_mode TEXT NOT NULL DEFAULT 'all'");
     run(db, "UPDATE mappings SET filter_match_mode = 'any' WHERE id = ?", [any]);
     db.exec('ALTER TABLE filter_rules DROP COLUMN group_index');
     db.close();
@@ -202,11 +192,7 @@ describe('keep newest per extension', () => {
     recursive: false,
     conflictPolicy: 'skip' as const,
     enabled: true,
-    scheduleType: 'manual' as const,
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
     filters: [],
-    nextMappingId: null,
     actionType: 'delete' as const,
     keepNewest: 3,
     keepNewestPerExtension: true,
@@ -214,17 +200,17 @@ describe('keep newest per extension', () => {
 
   it('round-trips and survives cloning', async () => {
     db = await initDatabase(dbPath);
-    const id = repo.createMapping(db, input);
+    const id = createMapping(db, input);
     expect(repo.getMapping(db, id)?.keepNewestPerExtension).toBe(true);
-    const copy = repo.cloneMapping(db, id, 'copy');
-    expect(repo.getMapping(db, copy)?.keepNewestPerExtension).toBe(true);
+    const copy = repo.cloneJob(db, repo.getMapping(db, id)!.jobId, 'copy');
+    expect(repo.getJob(db, copy)?.steps[0].keepNewestPerExtension).toBe(true);
     repo.updateMapping(db, id, { ...input, keepNewestPerExtension: false });
     expect(repo.getMapping(db, id)?.keepNewestPerExtension).toBe(false);
   });
 
   it('is added off to a database from before the option existed', async () => {
     db = await initDatabase(dbPath);
-    const id = repo.createMapping(db, { ...input, keepNewestPerExtension: false });
+    const id = createMapping(db, { ...input, keepNewestPerExtension: false });
     db.exec('ALTER TABLE mappings DROP COLUMN keep_newest_per_extension');
     db.close();
 
@@ -243,10 +229,6 @@ describe('download source filter field', () => {
     recursive: false,
     conflictPolicy: 'skip' as const,
     enabled: true,
-    scheduleType: 'manual' as const,
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
-    nextMappingId: null,
     actionType: 'move' as const,
     keepNewest: null,
     keepNewestPerExtension: false,
@@ -254,7 +236,7 @@ describe('download source filter field', () => {
 
   it('is accepted on a fresh database and round-trips', async () => {
     db = await initDatabase(dbPath);
-    const id = repo.createMapping(db, {
+    const id = createMapping(db, {
       ...baseMapping,
       filters: [{ field: 'download_source', operator: 'matches', value: 'github.com', group: 0 }],
     });
@@ -265,7 +247,7 @@ describe('download source filter field', () => {
 
   it('rebuilds an older database, keeping every existing rule, mapping and group', async () => {
     db = await initDatabase(dbPath);
-    const id = repo.createMapping(db, {
+    const id = createMapping(db, {
       ...baseMapping,
       filters: [
         { field: 'extension', operator: 'equals', value: 'zip', group: 0 },

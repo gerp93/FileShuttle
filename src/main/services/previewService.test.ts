@@ -82,11 +82,7 @@ describe('previewMapping', () => {
       recursive: true,
       conflictPolicy: 'overwrite',
       enabled: true,
-      scheduleType: 'manual',
-      scheduleIntervalMinutes: null,
-      scheduleDailyTime: null,
       filters: [],
-      nextMappingId: null,
       actionType: 'copy',
       keepNewest: 3,
       keepNewestPerExtension: false,
@@ -97,18 +93,14 @@ describe('previewMapping', () => {
 
 describe('previewJob', () => {
   const addMapping = (name: string, source: string, dest: string, enabled = true) =>
-    repo.createMapping(db, {
+    ({
       name,
       sourcePath: source,
       destPath: dest,
       recursive: false,
       conflictPolicy: 'skip',
       enabled,
-      scheduleType: 'manual',
-      scheduleIntervalMinutes: null,
-      scheduleDailyTime: null,
       filters: [],
-      nextMappingId: null,
       actionType: 'move',
       keepNewest: null,
       keepNewestPerExtension: false,
@@ -123,7 +115,7 @@ describe('previewJob', () => {
       scheduleType: 'manual',
       scheduleIntervalMinutes: null,
       scheduleDailyTimes: [],
-      mappingIds: [addMapping('first', a, path.join(root, 'b')), addMapping('off', a, path.join(root, 'x'), false)],
+      mappings: [addMapping('first', a, path.join(root, 'b')), addMapping('off', a, path.join(root, 'x'), false)],
     });
 
     const preview = await previewJob(db, jobId);

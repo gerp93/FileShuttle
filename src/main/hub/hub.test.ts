@@ -32,13 +32,13 @@ afterEach(() => {
 });
 
 function addJob(name: string, src: string, dest: string): number {
-  const mappingId = repo.createMapping(db, {
+  const mapping = {
     name: `${name} step`, sourcePath: src, destPath: dest, recursive: false, conflictPolicy: 'skip', enabled: true,
-    scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTime: null, filters: [], nextMappingId: null,
+    filters: [],
     actionType: 'move', keepNewest: null, keepNewestPerExtension: false,
-  });
+  } as const;
   return repo.createJob(db, {
-    name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappingIds: [mappingId],
+    name, enabled: true, scheduleType: 'manual', scheduleIntervalMinutes: null, scheduleDailyTimes: [], mappings: [mapping],
   });
 }
 

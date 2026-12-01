@@ -1,6 +1,7 @@
 import { validateSourcePattern } from './downloadSource';
 import { validateMappingPaths } from './pathSafety';
-import type { CreateMappingInput, FilterField, FilterRule } from './types';
+import type { CreateMappingInput, FilterField, FilterRule, UpdateJobInput } from './types';
+import { validateJobInput } from './schedule';
 
 /**
  * Save-time and run-time checks for mappings. Pure functions (no fs, no
@@ -81,4 +82,19 @@ export function validateMappingInput(input: CreateMappingInput): string | null {
     return 'Keep newest must be a whole number of at least 1.';
   }
   return validateFilters(input.filters) ?? validateMappingPaths(input);
+}
+
+/** The job's own fields and then each of its mappings; a mapping's problem names it by position and name. */
+export function validateJobWithMappings(input: UpdateJobInput): string | null {
+  const problem = validateJobInput(input);
+  if (problem) return problem;
+  const mappings = input.mappings ?? [];
+  for (let i = 0; i < mappings.length; i += 1) {
+    const mappingProblem = validateMappingInput(mappings[i]);
+    if (mappingProblem) {
+      const name = mappings[i].name.trim();
+      return `Mapping ${i + 1}${name ? ` (${name})` : ''}: ${mappingProblem}`;
+    }
+  }
+  return null;
 }

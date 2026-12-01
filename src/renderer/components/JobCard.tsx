@@ -148,6 +148,15 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
     onChanged();
   };
 
+  const duplicate = async () => {
+    try {
+      const id = await window.fileshuttleAPI.jobs.clone(record.id);
+      navigate(`/jobs/${id}`);
+    } catch (err) {
+      setStatus(`Duplicate failed: ${errorMessage(err)}`);
+    }
+  };
+
   return (
     <div className="card">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -161,8 +170,10 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
           <div>No mappings in this job yet.</div>
         ) : (
           record.steps.map((step, i) => (
-            <div key={`${step.id}-${i}`}>
+            <div key={`${step.id}-${i}`} style={{ overflowWrap: 'anywhere' }}>
               {i + 1}. {step.name} — {step.actionType}
+              {step.actionType === 'delete' ? ` ${step.sourcePath}` : ` ${step.sourcePath} → ${step.destPath}`}
+              {!step.enabled && ' (off, skipped)'}
             </div>
           ))
         )}
@@ -208,6 +219,9 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
         </div>
         <div>
           <button className="text" onClick={() => navigate(`/jobs/${record.id}`)}>Edit</button>
+          <button className="text" onClick={() => void duplicate()} title="A copy of this job and its mappings, switched off">
+            Duplicate
+          </button>
           <button className="text danger" onClick={() => setConfirmDelete(true)}>Delete</button>
         </div>
       </div>
@@ -259,7 +273,8 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
           <div className="dialog">
             <h3>Delete job?</h3>
             <p>
-              &quot;{record.name}&quot; will be deleted. Mappings in it are not deleted and can be reused in other jobs.
+              &quot;{record.name}&quot; and its {record.steps.length} mapping{record.steps.length !== 1 ? 's' : ''} will be
+              deleted. Their past runs stay in History.
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmDelete(false)}>Cancel</button>

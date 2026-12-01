@@ -4,6 +4,8 @@ import { Database } from '../database/sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as repo from '../database/repository';
 import { initDatabase } from '../database/schema';
+import { jobInput, mappingInput } from '../database/testUtils';
+import type { CreateMappingInput } from '../../shared/types';
 import { listTree, makeTempDir, removeDir, writeFile } from '../engine/testUtils';
 import { startTestSystem, TestSystem } from '../worker/testUtils';
 import { JobAlreadyRunningError } from '../worker/runExecutor';
@@ -29,35 +31,12 @@ afterEach(() => {
   removeDir(root);
 });
 
-function addMapping(name: string, src: string, dest: string, extra: Partial<Parameters<typeof repo.createMapping>[1]> = {}) {
-  return repo.createMapping(db, {
-    name,
-    sourcePath: src,
-    destPath: dest,
-    recursive: false,
-    conflictPolicy: 'skip',
-    enabled: true,
-    scheduleType: 'manual',
-    scheduleIntervalMinutes: null,
-    scheduleDailyTime: null,
-    filters: [],
-    nextMappingId: null,
-    actionType: 'move',
-    keepNewest: null,
-    keepNewestPerExtension: false,
-    ...extra,
-  });
+function addMapping(name: string, src: string, dest: string, extra: Partial<CreateMappingInput> = {}): CreateMappingInput {
+  return mappingInput(name, src, dest, extra);
 }
 
-function addJob(name: string, mappingIds: number[]) {
-  return repo.createJob(db, {
-    name,
-    enabled: true,
-    scheduleType: 'manual',
-    scheduleIntervalMinutes: null,
-    scheduleDailyTimes: [],
-    mappingIds,
-  });
+function addJob(name: string, mappings: CreateMappingInput[]) {
+  return repo.createJob(db, jobInput(name, mappings));
 }
 
 describe('executeJob', () => {
@@ -93,8 +72,7 @@ describe('executeJob', () => {
   it('skips disabled steps', async () => {
     const a = path.join(root, 'a');
     writeFile(path.join(a, 'file.txt'));
-    const mappingId = addMapping('off', a, path.join(root, 'b'), { enabled: false });
-    const jobId = addJob('j', [mappingId]);
+    const jobId = addJob('j', [addMapping('off', a, path.join(root, 'b'), { enabled: false })]);
 
     const result = await executeJob(db, jobId, 'manual');
     expect(result.fileOutcomes).toEqual([]);
@@ -172,7 +150,7 @@ describe('run lock', () => {
   });
 
   it('releases the lock even when a run fails', async () => {
-    const jobId = addJob('bad', []);
+    const jobId = addJob('bad', [addMapping('m', path.join(root, 'a'), path.join(root, 'b'))]);
     repo.deleteJob(db, jobId);
     await expect(executeJob(db, jobId, 'manual')).rejects.toThrow(/No job/);
     // Not stuck "already running":

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   computeRunStatus,
   FileOutcome,
@@ -258,6 +259,11 @@ function MappingRunRow({
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <StatusBadge counts={run} />
           <strong>{run.mappingNameSnapshot}</strong>
+          {mapping && (
+            <Link to={`/jobs/${mapping.jobId}`} className="muted" title="Open the job this mapping belongs to">
+              Edit in its job
+            </Link>
+          )}
         </div>
         <div className="muted">
           {isSystem ? (
@@ -432,9 +438,14 @@ export default function History() {
             Mapping
             <select value={filterId} onChange={(e) => setFilterId(e.target.value)}>
               <option value="all">All mappings</option>
-              {mappings.map((mapping) => (
-                <option key={mapping.id} value={mapping.id}>{mapping.name}</option>
-              ))}
+              {mappings.map((mapping) => {
+                const job = jobs.find((j) => j.id === mapping.jobId);
+                return (
+                  <option key={mapping.id} value={mapping.id}>
+                    {job ? `${job.name} › ` : ''}{mapping.name}
+                  </option>
+                );
+              })}
             </select>
           </label>
         )}

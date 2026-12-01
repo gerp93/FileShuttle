@@ -6,9 +6,9 @@ import {
   FileOutcome,
   FilterRule,
   HistoryListFilter,
+  JobMappingInput,
   JobRecord,
   MappingConfig,
-  mappingInUseMessage,
   MappingRecord,
   RunResult,
   RunStats,
@@ -50,15 +50,13 @@ function rowToRecord(db: Database, row: Record<string, unknown>): MappingRecord 
     actionType: String(row.action_type) as MappingRecord['actionType'],
     conflictPolicy: String(row.conflict_policy) as MappingRecord['conflictPolicy'],
     enabled: toBool(row.enabled),
-    scheduleType: String(row.schedule_type) as MappingRecord['scheduleType'],
-    scheduleIntervalMinutes: toInt(row.schedule_interval_minutes),
-    scheduleDailyTime: row.schedule_daily_time ? String(row.schedule_daily_time) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     filters: loadFilters(db, id),
-    nextMappingId: toInt(row.next_mapping_id),
     keepNewest: toInt(row.keep_newest),
     keepNewestPerExtension: toBool(row.keep_newest_per_extension),
+    jobId: Number(row.job_id),
+    sortOrder: Number(row.sort_order),
   };
 }
 
@@ -94,14 +92,33 @@ function bumpOwner(db: Database, table: 'mappings' | 'jobs', id: number): void {
   if (workerId) bumpScheduleVersion(db, workerId);
 }
 
-function createMappingRows(db: Database, input: CreateMappingInput, workerId: string): number {
+/** A machine a job may be put on: it exists and has not been removed. */
+function assertUsableWorker(db: Database, workerId: string): void {
+  const row = queryOne(db, 'SELECT removed_at FROM workers WHERE id = ?', [workerId]);
+  if (!row) throw new Error('That machine does not exist.');
+  if (row.removed_at) throw new Error('That machine has been removed.');
+}
+
+/** The job's machine. A mapping always runs there, so a mapping save that names another machine is refused. */
+function jobOwner(db: Database, jobId: number): string {
+  const owner = ownerOf(db, 'jobs', jobId);
+  if (!owner) throw new Error('That job no longer exists.');
+  return owner;
+}
+
+function assertSameMachine(input: CreateMappingInput, owner: string): void {
+  if (input.workerId && input.workerId !== owner) {
+    throw new Error("A mapping always runs on its job's machine. To use another machine, move the job.");
+  }
+}
+
+function insertMappingRow(db: Database, jobId: number, workerId: string, sortOrder: number, input: CreateMappingInput): number {
   run(
     db,
     `INSERT INTO mappings
       (name, source_path, dest_path, recursive, action_type, conflict_policy,
-       keep_newest, keep_newest_per_extension, enabled, schedule_type, schedule_interval_minutes,
-       schedule_daily_time, next_mapping_id, worker_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       keep_newest, keep_newest_per_extension, enabled, worker_id, job_id, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.name,
       input.sourcePath,
@@ -112,11 +129,9 @@ function createMappingRows(db: Database, input: CreateMappingInput, workerId: st
       input.keepNewest,
       input.keepNewestPerExtension ? 1 : 0,
       input.enabled ? 1 : 0,
-      input.scheduleType,
-      input.scheduleIntervalMinutes,
-      input.scheduleDailyTime,
-      input.nextMappingId,
       workerId,
+      jobId,
+      sortOrder,
     ]
   );
   const mappingId = lastInsertId(db);
@@ -124,40 +139,13 @@ function createMappingRows(db: Database, input: CreateMappingInput, workerId: st
   return mappingId;
 }
 
-/** Creates a mapping on the given worker (this PC's `local` worker when none is named). */
-/** A machine a mapping or job may be put on: it exists and has not been removed. */
-function assertUsableWorker(db: Database, workerId: string): void {
-  const row = queryOne(db, 'SELECT removed_at FROM workers WHERE id = ?', [workerId]);
-  if (!row) throw new Error('That machine does not exist.');
-  if (row.removed_at) throw new Error('That machine has been removed.');
-}
-
-/** A step that chains into another mapping must stay on the same machine. */
-function assertChainOnSameWorker(db: Database, nextMappingId: number | null, workerId: string): void {
-  if (nextMappingId == null) return;
-  const owner = ownerOf(db, 'mappings', nextMappingId);
-  if (owner != null && owner !== workerId) throw new Error('A mapping can only chain into a mapping on the same machine.');
-}
-
-export function createMapping(db: Database, input: CreateMappingInput, workerId?: string): number {
-  return transaction(db, () => {
-    const owner = workerId ?? input.workerId ?? getLocalWorkerId(db);
-    assertUsableWorker(db, owner);
-    assertChainOnSameWorker(db, input.nextMappingId, owner);
-    const id = createMappingRows(db, input, owner);
-    bumpScheduleVersion(db, owner);
-    return id;
-  });
-}
-
-function updateMappingRows(db: Database, mappingId: number, input: UpdateMappingInput): void {
+function updateMappingRow(db: Database, mappingId: number, input: UpdateMappingInput, sortOrder?: number): void {
   run(
     db,
     `UPDATE mappings SET
       name = ?, source_path = ?, dest_path = ?, recursive = ?, action_type = ?,
-      conflict_policy = ?, keep_newest = ?, keep_newest_per_extension = ?, enabled = ?, schedule_type = ?,
-      schedule_interval_minutes = ?, schedule_daily_time = ?, next_mapping_id = ?,
-      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      conflict_policy = ?, keep_newest = ?, keep_newest_per_extension = ?, enabled = ?,
+      sort_order = COALESCE(?, sort_order), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
      WHERE id = ?`,
     [
       input.name,
@@ -169,88 +157,86 @@ function updateMappingRows(db: Database, mappingId: number, input: UpdateMapping
       input.keepNewest,
       input.keepNewestPerExtension ? 1 : 0,
       input.enabled ? 1 : 0,
-      input.scheduleType,
-      input.scheduleIntervalMinutes,
-      input.scheduleDailyTime,
-      input.nextMappingId,
+      sortOrder ?? null,
       mappingId,
     ]
   );
   replaceFilterRules(db, mappingId, input.filters);
 }
 
-export function updateMapping(db: Database, mappingId: number, input: UpdateMappingInput): void {
-  transaction(db, () => {
-    const owner = ownerOf(db, 'mappings', mappingId);
-    if (owner && input.workerId && input.workerId !== owner) {
-      throw new Error('A mapping cannot be moved to another machine.');
-    }
-    if (owner) assertChainOnSameWorker(db, input.nextMappingId, owner);
-    updateMappingRows(db, mappingId, input);
-    bumpOwner(db, 'mappings', mappingId);
-  });
+/** Takes a mapping out of its job. Its run history stays (unlinked), as it does when a job is deleted. */
+function deleteMappingRow(db: Database, mappingId: number): void {
+  run(db, 'UPDATE run_history SET mapping_id = NULL WHERE mapping_id = ?', [mappingId]);
+  run(db, 'DELETE FROM mappings WHERE id = ?', [mappingId]);
 }
 
-export function cloneMapping(db: Database, mappingId: number, newName: string): number {
-  const source = getMapping(db, mappingId);
-  if (!source) {
-    throw new Error(`Mapping #${mappingId} not found`);
-  }
-  return createMapping(
-    db,
-    {
-    name: newName,
-    sourcePath: source.sourcePath,
-    destPath: source.destPath,
-    recursive: source.recursive,
-    conflictPolicy: source.conflictPolicy,
-    enabled: source.enabled,
-    scheduleType: source.scheduleType,
-    scheduleIntervalMinutes: source.scheduleIntervalMinutes,
-    scheduleDailyTime: source.scheduleDailyTime,
-    filters: source.filters,
-    nextMappingId: source.nextMappingId,
-    actionType: source.actionType,
-    keepNewest: source.keepNewest,
-    keepNewestPerExtension: source.keepNewestPerExtension,
-    },
-    source.workerId
+/** Numbers a job's mappings 0, 1, 2... in their current order. */
+function renumber(db: Database, jobId: number): void {
+  jobMappingIds(db, jobId).forEach((id, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, id]));
+}
+
+function jobMappingIds(db: Database, jobId: number): number[] {
+  return queryAll(db, 'SELECT id FROM mappings WHERE job_id = ? ORDER BY sort_order, id', [jobId]).map((row) =>
+    Number(row.id)
   );
 }
 
-export function listJobsUsingMapping(db: Database, mappingId: number): { id: number; name: string }[] {
-  return queryAll(
-    db,
-    `SELECT DISTINCT j.id, j.name
-     FROM jobs j
-     JOIN job_steps s ON s.job_id = j.id
-     WHERE s.mapping_id = ?
-     ORDER BY j.name COLLATE NOCASE`,
-    [mappingId]
-  ).map((row) => ({ id: Number(row.id), name: String(row.name) }));
+/** The mapping, or an error that says it is gone. */
+function requireMapping(db: Database, mappingId: number): MappingRecord {
+  const mapping = getMapping(db, mappingId);
+  if (!mapping) throw new Error('That mapping no longer exists.');
+  return mapping;
 }
 
-export function deleteMapping(db: Database, mappingId: number): void {
-  const jobs = listJobsUsingMapping(db, mappingId);
-  if (jobs.length) {
-    const mapping = getMapping(db, mappingId);
-    const name = mapping?.name ?? `Mapping #${mappingId}`;
-    throw new Error(mappingInUseMessage(name, jobs.map((job) => job.name)));
-  }
-  transaction(db, () => {
-    bumpOwner(db, 'mappings', mappingId);
-    run(db, 'DELETE FROM mappings WHERE id = ?', [mappingId]);
+/** Adds a mapping to a job, at `position` (from 0) or at the end. Returns its id. */
+export function addMapping(db: Database, jobId: number, input: CreateMappingInput, position?: number | null): number {
+  return transaction(db, () => {
+    const owner = jobOwner(db, jobId);
+    assertSameMachine(input, owner);
+    const ids = jobMappingIds(db, jobId);
+    const at = position == null ? ids.length : Math.max(0, Math.min(ids.length, Math.trunc(position)));
+    const id = insertMappingRow(db, jobId, owner, ids.length, input);
+    ids.splice(at, 0, id);
+    ids.forEach((mid, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, mid]));
+    bumpScheduleVersion(db, owner);
+    return id;
   });
 }
 
-export function setMappingEnabled(db: Database, mappingId: number, enabled: boolean): void {
+/** Changes one mapping of a job (never its job or machine). */
+export function updateMapping(db: Database, mappingId: number, input: UpdateMappingInput): void {
   transaction(db, () => {
-    run(
-      db,
-      "UPDATE mappings SET enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?",
-      [enabled ? 1 : 0, mappingId]
-    );
-    bumpOwner(db, 'mappings', mappingId);
+    const mapping = requireMapping(db, mappingId);
+    assertSameMachine(input, mapping.workerId);
+    updateMappingRow(db, mappingId, input);
+    bumpScheduleVersion(db, mapping.workerId);
+  });
+}
+
+/** Removes one mapping from its job. A job keeps at least one; delete the job to remove the last. */
+export function removeMapping(db: Database, mappingId: number): void {
+  transaction(db, () => {
+    const mapping = requireMapping(db, mappingId);
+    if (jobMappingIds(db, mapping.jobId).length <= 1) {
+      throw new Error('A job needs at least one mapping. Delete the job instead.');
+    }
+    deleteMappingRow(db, mappingId);
+    renumber(db, mapping.jobId);
+    bumpScheduleVersion(db, mapping.workerId);
+  });
+}
+
+/** Puts a job's mappings in this order. `mappingIds` must be exactly the job's mappings. */
+export function reorderMappings(db: Database, jobId: number, mappingIds: number[]): void {
+  transaction(db, () => {
+    const owner = jobOwner(db, jobId);
+    const current = jobMappingIds(db, jobId);
+    const wanted = Array.isArray(mappingIds) ? mappingIds.map(Number) : [];
+    const same =
+      wanted.length === current.length && new Set(wanted).size === wanted.length && wanted.every((id) => current.includes(id));
+    if (!same) throw new Error("The new order must list each of the job's mappings exactly once.");
+    wanted.forEach((id, index) => run(db, 'UPDATE mappings SET sort_order = ? WHERE id = ?', [index, id]));
+    bumpScheduleVersion(db, owner);
   });
 }
 
@@ -259,9 +245,10 @@ export function getMapping(db: Database, mappingId: number): MappingRecord | nul
   return row ? rowToRecord(db, row) : null;
 }
 
+/** Every mapping (each one belongs to a job), by name. */
 export function listMappings(db: Database, enabledOnly = false, workerId?: string): MappingRecord[] {
   const where = [enabledOnly ? 'enabled = 1' : null, workerId ? 'worker_id = ?' : null].filter(Boolean);
-  const sql = `SELECT * FROM mappings${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY name COLLATE NOCASE`;
+  const sql = `SELECT * FROM mappings${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY name COLLATE NOCASE, id`;
   return queryAll(db, sql, workerId ? [workerId] : []).map((row) => rowToRecord(db, row));
 }
 
@@ -484,16 +471,11 @@ export function setSetting(db: Database, key: string, value: string): void {
   );
 }
 
-function loadJobSteps(db: Database, jobId: number): MappingRecord[] {
-  const rows = queryAll(
-    db,
-    `SELECT m.* FROM job_steps s
-     JOIN mappings m ON m.id = s.mapping_id
-     WHERE s.job_id = ?
-     ORDER BY s.sort_order, s.id`,
-    [jobId]
+/** A job's own mappings, in the order they run. */
+export function listJobMappings(db: Database, jobId: number): MappingRecord[] {
+  return queryAll(db, 'SELECT * FROM mappings WHERE job_id = ? ORDER BY sort_order, id', [jobId]).map((row) =>
+    rowToRecord(db, row)
   );
-  return rows.map((row) => rowToRecord(db, row));
 }
 
 /** Job run times are stored as comma-separated HH:MM text. */
@@ -515,22 +497,8 @@ function rowToJob(db: Database, row: Record<string, unknown>): JobRecord {
     updatedAt: String(row.updated_at),
     catchUp: toBool(row.catch_up),
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
-    steps: loadJobSteps(db, id),
+    steps: listJobMappings(db, id),
   };
-}
-
-function replaceJobSteps(db: Database, jobId: number, mappingIds: number[], workerId: string): void {
-  // A job runs on one machine, so every step must be a mapping of that same worker.
-  for (const mappingId of mappingIds) {
-    const owner = ownerOf(db, 'mappings', mappingId);
-    if (owner != null && owner !== workerId) {
-      throw new Error('A job can only use mappings from one machine, and these belong to different machines.');
-    }
-  }
-  run(db, 'DELETE FROM job_steps WHERE job_id = ?', [jobId]);
-  mappingIds.forEach((mappingId, index) => {
-    run(db, 'INSERT INTO job_steps (job_id, mapping_id, sort_order) VALUES (?, ?, ?)', [jobId, mappingId, index]);
-  });
 }
 
 /** Values for schedule_daily_time (the first time, kept so older builds still read a job) and schedule_daily_times. */
@@ -539,67 +507,129 @@ function dailyTimeColumns(times: string[]): [string | null, string | null] {
   return normalized.length ? [normalized[0], normalized.join(',')] : [null, null];
 }
 
-function createJobRows(db: Database, input: CreateJobInput, workerId: string): number {
-  run(
-    db,
-    `INSERT INTO jobs
-      (name, enabled, catch_up, schedule_type, schedule_interval_minutes, schedule_daily_time, schedule_daily_times,
-       worker_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      input.name,
-      input.enabled ? 1 : 0,
-      input.catchUp ? 1 : 0,
-      input.scheduleType,
-      input.scheduleIntervalMinutes,
-      ...dailyTimeColumns(input.scheduleDailyTimes),
-      workerId,
-    ]
-  );
-  const jobId = lastInsertId(db);
-  replaceJobSteps(db, jobId, input.mappingIds, workerId);
-  return jobId;
+/**
+ * Makes the job's mappings match `wanted`: an entry with the id of one of its mappings updates it, one without
+ * an id adds a mapping, and a mapping not listed is removed. The list's order becomes the run order.
+ */
+function syncJobMappings(db: Database, jobId: number, workerId: string, wanted: JobMappingInput[]): void {
+  if (!wanted.length) throw new Error('Add at least one mapping. A job runs its mappings in order.');
+  const current = new Set(jobMappingIds(db, jobId));
+  const listed = new Set<number>();
+  for (const entry of wanted) {
+    if (entry.id == null) continue;
+    if (!current.has(entry.id) || listed.has(entry.id)) throw new Error(`Mapping #${entry.id} is not part of this job.`);
+    listed.add(entry.id);
+  }
+  for (const id of current) {
+    if (!listed.has(id)) deleteMappingRow(db, id);
+  }
+  wanted.forEach((entry, index) => {
+    assertSameMachine(entry, workerId);
+    if (entry.id != null) updateMappingRow(db, entry.id, entry, index);
+    else insertMappingRow(db, jobId, workerId, index, entry);
+  });
 }
 
-/** Creates a job on the given worker (this PC's `local` worker when none is named). */
+/** Creates a job with its mappings on the given machine (this PC's `local` worker when none is named). */
 export function createJob(db: Database, input: CreateJobInput, workerId?: string): number {
   return transaction(db, () => {
-    // A job runs on the machine its steps belong to; with no steps it is the local worker's.
-    const firstOwner = input.mappingIds.length ? ownerOf(db, 'mappings', input.mappingIds[0]) : null;
-    const owner = workerId ?? firstOwner ?? getLocalWorkerId(db);
+    const owner = workerId ?? input.workerId ?? getLocalWorkerId(db);
     assertUsableWorker(db, owner);
-    const id = createJobRows(db, input, owner);
+    if (!input.mappings?.length) throw new Error('Add at least one mapping. A job runs its mappings in order.');
+    run(
+      db,
+      `INSERT INTO jobs
+        (name, enabled, catch_up, schedule_type, schedule_interval_minutes, schedule_daily_time, schedule_daily_times,
+         worker_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.name,
+        input.enabled ? 1 : 0,
+        input.catchUp ? 1 : 0,
+        input.scheduleType,
+        input.scheduleIntervalMinutes,
+        ...dailyTimeColumns(input.scheduleDailyTimes),
+        owner,
+      ]
+    );
+    const jobId = lastInsertId(db);
+    input.mappings.forEach((mapping, index) => {
+      assertSameMachine(mapping, owner);
+      insertMappingRow(db, jobId, owner, index, mapping);
+    });
     bumpScheduleVersion(db, owner);
-    return id;
+    return jobId;
   });
 }
 
-function updateJobRows(db: Database, jobId: number, input: UpdateJobInput): void {
-  run(
-    db,
-    `UPDATE jobs SET
-      name = ?, enabled = ?, catch_up = ?, schedule_type = ?, schedule_interval_minutes = ?,
-      schedule_daily_time = ?, schedule_daily_times = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-     WHERE id = ?`,
-    [
-      input.name,
-      input.enabled ? 1 : 0,
-      input.catchUp ? 1 : 0,
-      input.scheduleType,
-      input.scheduleIntervalMinutes,
-      ...dailyTimeColumns(input.scheduleDailyTimes),
-      jobId,
-    ]
-  );
-  const owner = ownerOf(db, 'jobs', jobId);
-  if (owner) replaceJobSteps(db, jobId, input.mappingIds, owner);
-}
-
+/**
+ * Saves a job's name, schedule and switch, moves it (with its mappings) when `workerId` names another machine,
+ * and with `mappings` makes its mappings match that list (see UpdateJobInput).
+ */
 export function updateJob(db: Database, jobId: number, input: UpdateJobInput): void {
   transaction(db, () => {
-    updateJobRows(db, jobId, input);
-    bumpOwner(db, 'jobs', jobId);
+    const before = jobOwner(db, jobId);
+    const owner = input.workerId ?? before;
+    if (owner !== before) {
+      assertUsableWorker(db, owner);
+      // The mappings follow through ON UPDATE CASCADE on (job_id, worker_id). A run waiting for the old
+      // machine is dropped: that machine no longer has the job.
+      run(db, 'UPDATE jobs SET worker_id = ? WHERE id = ?', [owner, jobId]);
+      run(db, 'DELETE FROM pending_runs WHERE job_id = ?', [jobId]);
+      bumpScheduleVersion(db, before);
+    }
+    run(
+      db,
+      `UPDATE jobs SET
+        name = ?, enabled = ?, catch_up = ?, schedule_type = ?, schedule_interval_minutes = ?,
+        schedule_daily_time = ?, schedule_daily_times = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       WHERE id = ?`,
+      [
+        input.name,
+        input.enabled ? 1 : 0,
+        input.catchUp ? 1 : 0,
+        input.scheduleType,
+        input.scheduleIntervalMinutes,
+        ...dailyTimeColumns(input.scheduleDailyTimes),
+        jobId,
+      ]
+    );
+    if (input.mappings !== undefined) syncJobMappings(db, jobId, owner, input.mappings);
+    bumpScheduleVersion(db, owner);
   });
+}
+
+/**
+ * A copy of a job and all of its mappings, filters included, on the same machine. It starts switched off, so two
+ * jobs never work on the same folders by surprise; it has never run. Returns the new job's id.
+ */
+export function cloneJob(db: Database, jobId: number, name?: string | null): number {
+  const job = getJob(db, jobId);
+  if (!job) throw new Error('That job no longer exists.');
+  return createJob(
+    db,
+    {
+      name: name?.trim() ? name.trim() : `Copy of ${job.name}`,
+      enabled: false,
+      catchUp: job.catchUp,
+      scheduleType: job.scheduleType,
+      scheduleIntervalMinutes: job.scheduleIntervalMinutes,
+      scheduleDailyTimes: job.scheduleDailyTimes,
+      mappings: job.steps.map((step) => ({
+        name: step.name,
+        sourcePath: step.sourcePath,
+        destPath: step.destPath,
+        recursive: step.recursive,
+        conflictPolicy: step.conflictPolicy,
+        enabled: step.enabled,
+        filters: step.filters,
+        actionType: step.actionType,
+        keepNewest: step.keepNewest,
+        keepNewestPerExtension: step.keepNewestPerExtension,
+      })),
+    },
+    job.workerId
+  );
 }
 
 /**
@@ -610,9 +640,16 @@ export function setJobLastRun(db: Database, jobId: number, whenIso: string): voi
   run(db, 'UPDATE jobs SET last_run_at = ? WHERE id = ?', [whenIso, jobId]);
 }
 
+/**
+ * Deletes a job and its mappings. Its run history is kept: the rows lose their link to the job and mappings
+ * (their names were saved with them), but nothing is deleted.
+ */
 export function deleteJob(db: Database, jobId: number): void {
   transaction(db, () => {
     bumpOwner(db, 'jobs', jobId);
+    run(db, 'UPDATE run_history SET mapping_id = NULL WHERE mapping_id IN (SELECT id FROM mappings WHERE job_id = ?)', [
+      jobId,
+    ]);
     run(db, 'DELETE FROM jobs WHERE id = ?', [jobId]);
   });
 }
@@ -674,44 +711,4 @@ export function getJobStats(db: Database, jobId: number): RunStats {
       filesZipped: chain.reduce((sum, r) => sum + r.filesZipped, 0),
     },
   };
-}
-
-/** Turn existing mapping chains into jobs once, so scheduled work keeps firing. */
-function migrateChainsToJobsRows(db: Database): void {
-  if (getSetting(db, 'jobs_migrated') === '1') return;
-
-  const mappings = listMappings(db);
-  const referenced = new Set(
-    mappings.map((m) => m.nextMappingId).filter((id): id is number => id != null)
-  );
-
-  for (const mapping of mappings) {
-    const isHead = !referenced.has(mapping.id);
-    const hasOwnSchedule = mapping.scheduleType !== 'manual';
-    if (!isHead && !hasOwnSchedule) continue;
-
-    const mappingIds: number[] = [];
-    const visited = new Set<number>();
-    let current: MappingRecord | null = mapping;
-    while (current && !visited.has(current.id)) {
-      visited.add(current.id);
-      mappingIds.push(current.id);
-      current = current.nextMappingId != null ? getMapping(db, current.nextMappingId) : null;
-    }
-
-    createJob(db, {
-      name: mapping.name,
-      enabled: mapping.enabled,
-      scheduleType: mapping.scheduleType,
-      scheduleIntervalMinutes: mapping.scheduleIntervalMinutes,
-      scheduleDailyTimes: mapping.scheduleDailyTime ? [mapping.scheduleDailyTime] : [],
-      mappingIds,
-    }, mapping.workerId);
-  }
-
-  setSetting(db, 'jobs_migrated', '1');
-}
-
-export function migrateChainsToJobs(db: Database): void {
-  transaction(db, () => migrateChainsToJobsRows(db));
 }

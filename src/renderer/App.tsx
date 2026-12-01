@@ -5,8 +5,7 @@ import AuthGate from './components/AuthGate';
 import Layout from './components/Layout';
 import Jobs from './pages/Jobs';
 import JobEditor from './pages/JobEditor';
-import Mappings from './pages/Mappings';
-import MappingEditor from './pages/MappingEditor';
+import MappingRedirect from './pages/MappingRedirect';
 import History from './pages/History';
 import Settings from './pages/Settings';
 import './themes.css';
@@ -43,9 +42,10 @@ function App() {
                 <Route path="/" element={<Jobs />} />
                 <Route path="/jobs/new" element={<JobEditor />} />
                 <Route path="/jobs/:id" element={<JobEditor />} />
-                <Route path="/mappings" element={<Mappings />} />
-                <Route path="/editor" element={<MappingEditor />} />
-                <Route path="/editor/:id" element={<MappingEditor />} />
+                {/* Mappings belong to their job now: the old Mappings pages lead to the jobs. */}
+                <Route path="/mappings" element={<Navigate to="/" replace />} />
+                <Route path="/editor" element={<Navigate to="/jobs/new" replace />} />
+                <Route path="/editor/:id" element={<MappingRedirect />} />
                 <Route path="/history" element={<History />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
