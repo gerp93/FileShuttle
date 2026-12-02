@@ -3,7 +3,7 @@
 <img src="assets/logo.png" alt="FileShuttle logo" width="160" />
 
 A desktop app that moves files between folders on a schedule, or on demand.
-A **job** is an ordered list of **mappings** (a source folder, an action,
+A **job** is an ordered list of **steps** (a source folder, an action,
 optional filters, and what to do on a name clash) with one schedule: it runs
 manually, on an interval, daily, or the moment a file lands in a watched folder. It runs in the system tray so schedules keep firing in the
 background, with desktop notifications when a scheduled run finishes.
@@ -14,21 +14,24 @@ come from there rather than being reinvented locally.
 
 ## Features
 
-- **Jobs** — an ordered list of mappings with one schedule, set once on the
-  job. Steps run in order and are recorded individually in History.
-- **Mappings** — source/destination folder pairs, each configured on its own.
-  A mapping belongs to one job and is edited inside it (there is no separate
-  Mappings page); to use the same settings in another job, clone the job or
-  add a mapping there. A mapping can be switched off to skip that step.
+- **Jobs** — an ordered list of steps with one schedule, set once on the
+  job. Steps run top to bottom and are recorded individually in History.
+- **Steps** — a source folder, an action and (except for delete) a
+  destination, each configured on its own. A step belongs to one job and is
+  edited inside it: the job editor lists the steps, and clicking one opens its
+  settings in a side panel (a full-screen sheet on a phone). To use the same
+  settings in another job, duplicate the job or the step. A step can be
+  switched off so the job skips it. (In the code and database a step is a
+  *mapping*.)
 - **Actions** — move, copy, delete (Recycle Bin), zip, or unzip.
   Zip compresses each file or folder found directly in the source folder
   into its own `.zip` in the destination, leaving originals in place.
   Unzip extracts matching `.zip` files into a same-named subfolder of the
   destination, then sends the original zip to the Recycle Bin.
-- **Filters** — 0 to N rules per mapping (extension, wildcard/regex
+- **Filters** — 0 to N rules per step (extension, wildcard/regex
   filename, size in bytes, modified/created date, download source). Rules are grouped: a file
   must satisfy every group (AND), and inside a group any one rule is enough
-  (OR), so `(zip OR bak) AND larger than 1 MB` is one mapping. Filters are
+  (OR), so `(zip OR bak) AND larger than 1 MB` is one step. Filters are
   validated when you save, so a bad regex or a size like `5MB` is caught
   immediately.
 - **Folders** — type or paste a source/destination path (Explorer's quoted
@@ -38,7 +41,7 @@ come from there rather than being reinvented locally.
   rest (handy for pruning a backup folder). Optionally count each file
   extension separately, e.g. keep the 3 newest `.zip` and the 3 newest `.bak`.
 - **Conflict handling** — overwrite, skip, or auto-rename on a name clash.
-- **Preview** — see exactly which files a mapping or job would touch, with
+- **Preview** — see exactly which files a step or job would touch, with
   total size, files that would be replaced, and per-file detail, without
   changing anything. A preview runs the same code as a real run.
 - **Scheduling** — manual only, every N minutes, daily at one or more set times, or watch
@@ -49,14 +52,16 @@ come from there rather than being reinvented locally.
 - **Live progress and Cancel** — long runs show what they're doing (scanning,
   *N of M files*, which step) and can be cancelled; completed work is kept and
   recorded.
-- **Run history and Undo** — per-run counts and per-file detail for every run,
-  and Undo for moves, copies, zips, unzips and deletes (see
+- **Run history and Undo** — runs grouped by day, each with its steps, counts
+  and the reason for any failed file; the full file list of a step opens in a
+  side panel. Undo for moves, copies, zips, unzips and deletes (see
   [Safety](#safety-and-undo)).
 - **Background/tray mode** — closing the window keeps FileShuttle running
   in the system tray so schedules keep firing; optional start-at-login
   toggle in Settings.
 - **Phone access** — open the whole UI from your phone over Tailscale (off by
-  default). See [Open it from your phone](#open-it-from-your-phone).
+  default). On a phone the navigation moves to a tab bar along the bottom and
+  panels and dialogs open as full-screen sheets. See [Open it from your phone](#open-it-from-your-phone).
 - **Theming** — pick any [VisualAssault](https://github.com/gerp93/VisualAssault)
   color theme.
 
@@ -65,7 +70,7 @@ come from there rather than being reinvented locally.
 FileShuttle can serve its full UI to your phone's browser over your private
 [Tailscale](https://tailscale.com) network. It is **off by default**.
 
-1. On the PC, open **Settings → Remote access**, set a password (8+ characters)
+1. On the PC, open **Settings → Machines & remote → Remote access**, set a password (8+ characters)
    and switch on **Allow access from my phone**. FileShuttle then listens on
    `127.0.0.1:8765` only (the port is configurable); nothing else on the network
    can reach it directly.
@@ -85,7 +90,7 @@ FileShuttle can serve its full UI to your phone's browser over your private
    `tailscale serve` prints (`https://<pc-name>.<tailnet>.ts.net:8765`, with the
    port) and sign in with the password.
 
-What you get: jobs, mappings, history, undo and settings, with live progress. Folders are
+What you get: jobs and their steps, history, undo and settings, with live progress. Folders are
 picked with an in-page folder browser (it lists the PC's folders). Desktop-only things —
 database location, start with Windows, update check and "open in
 Explorer" — are not offered from the phone, and the Remote access settings
@@ -167,7 +172,7 @@ fileshuttle-server worker         # run as a paired worker (see "Workers on othe
 A second computer can run jobs for the hub: the hub keeps the database, history
 and web UI, the worker moves files on its own disks.
 
-1. **Make a code.** On the hub: Settings → Machines → *Pair a Machine* (also on the
+1. **Make a code.** On the hub: Settings → Machines (*Machines & remote* in the desktop app) → *Pair a Machine* (also on the
    phone page), or `fileshuttle-server pair-code`. It shows `XXXX-XXXX`, valid 10
    minutes, usable once; five wrong tries void every open code. Only a hash is kept.
 2. **Pair.** On the other machine:
@@ -213,7 +218,7 @@ and web UI, the worker moves files on its own disks.
 6. **Seen and changed from the hub (protocol 3).** A worker reports its own settings
    (folders with their rights, the pause, a settings version) to the hub right after
    it connects and whenever they change; the hub keeps the last copy and shows it,
-   with when it was reported, under **Settings → Machines** for each machine. The
+   with when it was reported, under **Settings → Machines** (*Machines & remote* in the desktop app) for each machine. The
    page can ask a worker to *tighten*: remove a folder, make it read-only, turn
    deletes off, pause (and resume a pause the hub itself set). The worker sorts every
    request itself, from what it would do to its own settings, and applies a tightening
@@ -247,7 +252,7 @@ Settings (environment, then `worker.json` in the data folder; default
 #### The desktop app as a worker
 
 The desktop app can be the worker too, so a hub on a house server runs the jobs for your PC.
-**Settings → Connect to a hub** (desktop only; a phone session cannot reach it):
+**Settings → Machines & remote → Connect to a hub** (desktop only; a phone session cannot reach it):
 
 1. Make a code on the hub, then enter the hub's `https://` address and the code. The token is stored with
    Windows DPAPI (a `0600` file elsewhere) in the app's data folder, `hub-link`.
@@ -282,16 +287,16 @@ FileShuttle moves and deletes real files, so it is conservative by default:
 
 - **Nothing is permanently deleted.** Delete and the zip that Unzip consumes go
   to the Recycle Bin.
-- **Overwrite is recoverable.** When a mapping overwrites existing files, the
+- **Overwrite is recoverable.** When a step overwrites existing files, the
   replaced file is sent to the Recycle Bin first. If the Recycle Bin can't take
   it (network shares don't have one), that file is left alone and reported. A
   Settings toggle turns the backup off for people who overwrite on network
   drives.
 - **Preview before you trust it.** Running a never-run job that deletes or
   overwrites offers a preview first.
-- **Unsafe mappings are refused.** A destination that is the source folder, or
+- **Unsafe steps are refused.** A destination that is the source folder, or
   inside it while subfolders are included (always, for zip), would make a
-  mapping eat its own output; it is rejected when saved and again at run time.
+  step eat its own output; it is rejected when saved and again at run time.
 - **Unzip is bounded.** Archives with too many entries or too much data (a "zip
   bomb") and archives containing paths that would escape the destination are not
   extracted. The limits are configurable in Settings (default 100,000 entries /
@@ -351,11 +356,11 @@ lists exactly what Undo will do before you confirm. macOS is not supported yet.
   a domain with a path (`github.com/owner/repo`). Files with no recorded origin
   (made by another program, copied off an NTFS drive, extracted from a zip) never
   match and are simply left alone, as are a browser's unfinished `.crdownload` /
-  `.part` files. Windows only. To sort a Downloads folder, make one move mapping
+  `.part` files. Windows only. To sort a Downloads folder, make one move step
   per website, put them in a watch job in the order you want them to win, and give
   each a different destination: a moved file is gone, so the first matching
-  mapping claims it.
-- A **watch** trigger runs the *whole job* (every mapping, in order), not just
+  step claims it.
+- A **watch** trigger runs the *whole job* (every step, in order), not just
   the new file. Folders a job writes into are never watched, so a chained job
   can't re-trigger itself.
 - A job **preview** shows each step against the folders as they are right now,
@@ -408,7 +413,7 @@ npm run package
 - `src/server/` — the headless server: `cli.ts` (commands), `config.ts` (env settings), `server.ts` (hub + worker + web), `entry.ts`; built by `vite.server.config.ts`
 - `deploy/` — systemd unit, env file and Debian maintainer scripts for the server package
 - `src/main/preload.ts` — typed bridge to the renderer
-- `src/renderer/` — React UI (Jobs, Job editor with its mappings, History, Settings)
+- `src/renderer/` — React UI (Jobs, Job editor with its steps, History, Settings)
 - `src/shared/` — types and pure logic shared by both sides: validation, path
   safety, schedule maths, undo planning
 
