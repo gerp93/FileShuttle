@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Fragment, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   computeRunStatus,
   FileOutcome,
@@ -8,12 +8,14 @@ import {
   RUN_STATUSES,
   RunStatus,
   runStatusClass,
-  runStatusLabel,
   runStatusMeaning,
   RunSummary,
 } from '../../shared/types';
 import { describeUndo, planUndo, summarizeUndoPlan } from '../../shared/undoPlan';
+import Icon from '../components/Icon';
+import { Drawer, Snackbar, Switch } from '../components/ui';
 import { errorMessage } from '../utils/errors';
+import { clockTime, countsSummary, dayLabel, duration, statusText } from '../utils/format';
 import { isWebMode } from '../utils/platform';
 
 type Counts = Pick<
@@ -51,34 +53,16 @@ function runMovedFiles(run: Counts): boolean {
   return run.filesMoved + run.filesCopied + run.filesDeleted + run.filesExtracted + run.filesZipped > 0;
 }
 
-function actionSummary(run: Counts, actionType: string | null): string {
-  if (actionType === 'copy') return `copied ${run.filesCopied}`;
-  if (actionType === 'delete') return `deleted ${run.filesDeleted}`;
-  if (actionType === 'zip') return `zipped ${run.filesZipped}`;
-  if (actionType === 'unzip') return `extracted ${run.filesExtracted}`;
-  if (actionType === 'move') return `moved ${run.filesMoved}`;
-  if (run.filesDeleted) return `deleted ${run.filesDeleted}`;
-  if (run.filesCopied) return `copied ${run.filesCopied}`;
-  if (run.filesZipped) return `zipped ${run.filesZipped}`;
-  if (run.filesExtracted) return `extracted ${run.filesExtracted}`;
-  return `moved ${run.filesMoved}`;
-}
 
 function StatusBadge({ counts }: { counts: Counts }) {
   const status = computeRunStatus(counts);
-  return <span className={`badge ${runStatusClass(status)}`}>{runStatusLabel(status)}</span>;
+  return (
+    <span className={`badge ${runStatusClass(status)}`} title={runStatusMeaning(status)}>
+      {statusText(status)}
+    </span>
+  );
 }
 
-function totalsSummary(run: Counts): string {
-  const parts: string[] = [];
-  if (run.filesMoved) parts.push(`moved ${run.filesMoved}`);
-  if (run.filesCopied) parts.push(`copied ${run.filesCopied}`);
-  if (run.filesDeleted) parts.push(`deleted ${run.filesDeleted}`);
-  if (run.filesZipped) parts.push(`zipped ${run.filesZipped}`);
-  if (run.filesExtracted) parts.push(`extracted ${run.filesExtracted}`);
-  if (!parts.length) parts.push('moved 0');
-  return `${parts.join(', ')} / skipped ${run.filesSkipped} / errored ${run.filesErrored}`;
-}
 
 function entryStatus(entry: HistoryEntry): RunStatus {
   return computeRunStatus(entry.kind === 'job' ? entry.totals : entry.run);
@@ -194,27 +178,37 @@ function PathLines({ mapping }: { mapping: MappingRecord | undefined }) {
   );
 }
 
+/** Every file a run touched, one row each. */
 function FileDetails({ expanded }: { expanded: FileOutcome[] | undefined }) {
   if (expanded === undefined) return <p className="muted">Loading file detail…</p>;
   if (expanded.length === 0) return <p className="muted">No file detail recorded for this run.</p>;
   return (
-    <div style={{ marginTop: 8 }}>
-      {expanded.map((detail, i) => (
-        <div key={i} className="run-detail">
-          {detail.outcome.toUpperCase().padEnd(8)} {detail.sourcePath}
-          {detail.destPath ? `  →  ${detail.destPath}` : ''}
-          {outcomeReasonLabel(detail.reason) ? `  (${outcomeReasonLabel(detail.reason)})` : ''}
-        </div>
-      ))}
+    <div className="file-list">
+      {expanded.map((detail, i) => {
+        const reason = outcomeReasonLabel(detail.reason);
+        const failed = detail.outcome === 'error';
+        return (
+          <div key={i} className="file-row">
+            <span className={`outcome${failed ? ' error' : ''}`}>{detail.outcome}</span>
+            <div className="paths">
+              <div>{detail.sourcePath}</div>
+              {detail.destPath && <div className="to">→ {detail.destPath}</div>}
+              {(reason || failed) && (
+                <div className={`reason${failed ? ' error' : ''}`}>{reason ?? 'No reason was recorded for this error.'}</div>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
 /** How many failed files a run row spells out before pointing at the full list. */
-const ERROR_LINES_SHOWN = 5;
+const ERROR_LINES_SHOWN = 3;
 
-/** The reasons a run had errors, visible without opening the row. */
-function ErrorLines({ errors, total }: { errors: FileOutcome[] | undefined; total: number }) {
+/** The reasons a run had errors, visible without opening anything. */
+function ErrorLines({ errors, total, onMore }: { errors: FileOutcome[] | undefined; total: number; onMore: () => void }) {
   if (!errors?.length) return null;
   const shown = errors.slice(0, ERROR_LINES_SHOWN);
   const hidden = total - shown.length;
@@ -223,90 +217,100 @@ function ErrorLines({ errors, total }: { errors: FileOutcome[] | undefined; tota
       {shown.map((detail, i) => (
         <div key={i} className="run-detail">
           <strong>{detail.sourcePath}</strong>
-          {detail.destPath ? `  →  ${detail.destPath}` : ''}
           <div>{outcomeReasonLabel(detail.reason) ?? 'No reason was recorded for this error.'}</div>
         </div>
       ))}
-      {hidden > 0 && <div className="muted">…and {hidden} more. Open this run to see them all.</div>}
+      {hidden > 0 && (
+        <button type="button" className="text" style={{ padding: '2px 0' }} onClick={onMore}>
+          …and {hidden} more
+        </button>
+      )}
     </div>
   );
 }
 
-function MappingRunRow({
+/** One step of a run (or a run on its own): what happened, where, and what can be done about it. */
+function StepRow({
   run,
   mapping,
-  isOpen,
-  expanded,
   errors,
-  onToggle,
+  showTitle,
+  onFiles,
   onUndo,
 }: {
   run: RunSummary;
   mapping: MappingRecord | undefined;
-  isOpen: boolean;
-  expanded: FileOutcome[] | undefined;
   errors: FileOutcome[] | undefined;
-  onToggle: () => void;
+  showTitle: boolean;
+  onFiles: () => void;
   onUndo: () => void;
 }) {
-  const isSystem = run.triggerType === 'system';
+  const navigate = useNavigate();
+  const status = computeRunStatus(run);
   return (
-    <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-      <button className="text" onClick={onToggle} style={{ padding: 0 }}>
-        {isOpen ? '▲' : '▼'}
-      </button>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-          <StatusBadge counts={run} />
-          <strong>{run.mappingNameSnapshot}</strong>
-          {mapping && (
-            <Link to={`/jobs/${mapping.jobId}`} className="muted" title="Open the job this mapping belongs to">
-              Edit in its job
-            </Link>
-          )}
-        </div>
-        <div className="muted">
-          {isSystem ? (
-            <>
-              (system) · {run.startedAt} → {run.finishedAt}
-              {run.errorMessage ? ` · ${run.errorMessage}` : ''}
-            </>
-          ) : (
-            <>
-              ({run.triggerType}{run.triggeredByRunId ? ', job step' : ''}
-              {run.jobNameSnapshot && !run.triggeredByRunId && run.triggerType === 'undo' ? ', job' : ''})
-              {' · '}{run.startedAt} → {run.finishedAt}
-              {' · '}{actionSummary(run, mapping?.actionType ?? null)} / skipped {run.filesSkipped} / errored {run.filesErrored}
-            </>
-          )}
-        </div>
-        {!isSystem && <PathLines mapping={mapping} />}
-        {!isOpen && <ErrorLines errors={errors} total={run.filesErrored} />}
-        {isOpen && <FileDetails expanded={expanded} />}
+    <div className="run-step">
+      <span className={`status-dot ${runStatusClass(status)}`} title={statusText(status)} />
+      <div className="run-step-main">
+        {showTitle && (
+          <div className="run-step-title">
+            <span>{run.mappingNameSnapshot}</span>
+            <span className="muted" style={{ fontWeight: 400 }}>{countsSummary(run)}</span>
+          </div>
+        )}
+        <PathLines mapping={mapping} />
+        <ErrorLines errors={errors} total={run.filesErrored} onMore={onFiles} />
       </div>
-      <div>
-        {isSystem ? null : run.undoneByRunId ? (
-          <span className="muted">Undone</span>
+      <div className="run-step-actions">
+        <button type="button" className="text" onClick={onFiles} title="Every file this step handled">
+          Files
+        </button>
+        {run.undoneByRunId ? (
+          <span className="muted" style={{ padding: '0 8px' }}>Undone</span>
         ) : canUndo(run) ? (
-          <button className="text" onClick={onUndo}>Undo</button>
+          <button type="button" className="text" onClick={onUndo}>
+            <Icon name="undo" size={15} />
+            Undo
+          </button>
         ) : null}
+        {mapping && (
+          <button
+            type="button"
+            className="icon-button"
+            title="Edit the job this step belongs to"
+            aria-label="Edit the job this step belongs to"
+            onClick={() => navigate(`/jobs/${mapping.jobId}`)}
+          >
+            <Icon name="edit" size={16} />
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
+function triggerWord(trigger: RunSummary['triggerType']): string {
+  if (trigger === 'manual') return 'Run by hand';
+  if (trigger === 'scheduled') return 'Scheduled';
+  if (trigger === 'undo') return 'Undo';
+  return 'System';
+}
+
+function entryStart(entry: HistoryEntry): string {
+  return entry.kind === 'job' ? entry.startedAt : entry.run.startedAt;
+}
+
+type Scope = 'all' | `job:${number}` | `mapping:${number}`;
+
 export default function History() {
   const [mappings, setMappings] = useState<MappingRecord[]>([]);
   const [jobs, setJobs] = useState<{ id: number; name: string }[]>([]);
-  const [filterKind, setFilterKind] = useState<'all' | 'job' | 'mapping'>('all');
-  const [filterId, setFilterId] = useState<string>('all');
+  const [scope, setScope] = useState<Scope>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | RunStatus>('all');
   const [showEmpty, setShowEmpty] = useState(false);
-  const [entries, setEntries] = useState<HistoryEntry[]>([]);
+  const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [expanded, setExpanded] = useState<Record<number, FileOutcome[]>>({});
   const [errorDetails, setErrorDetails] = useState<Record<number, FileOutcome[]>>({});
-  const [openRuns, setOpenRuns] = useState<Set<number>>(new Set());
-  const [openJobs, setOpenJobs] = useState<Set<number>>(new Set());
+  const [filesFor, setFilesFor] = useState<RunSummary | null>(null);
   const [confirmUndo, setConfirmUndo] = useState<{ run: RunSummary; lines: string[]; notUndoable: number } | null>(null);
   const [snackbar, setSnackbar] = useState('');
 
@@ -324,10 +328,11 @@ export default function History() {
 
   const load = async () => {
     let list: RunSummary[];
-    if (filterKind === 'job' && filterId !== 'all') {
-      list = await window.fileshuttleAPI.history.list({ jobId: parseInt(filterId, 10) });
-    } else if (filterKind === 'mapping' && filterId !== 'all') {
-      list = await window.fileshuttleAPI.history.list({ mappingId: parseInt(filterId, 10) });
+    const [kind, rawId] = scope.split(':');
+    if (kind === 'job') {
+      list = await window.fileshuttleAPI.history.list({ jobId: parseInt(rawId, 10) });
+    } else if (kind === 'mapping') {
+      list = await window.fileshuttleAPI.history.list({ mappingId: parseInt(rawId, 10) });
     } else {
       list = await window.fileshuttleAPI.history.list();
     }
@@ -343,7 +348,6 @@ export default function History() {
     });
     setEntries(grouped);
     void loadErrorDetails(list);
-    setOpenJobs(new Set(grouped.filter((entry): entry is JobHistoryGroup => entry.kind === 'job').map((entry) => entry.rootId)));
   };
 
   useEffect(() => {
@@ -353,30 +357,17 @@ export default function History() {
 
   useEffect(() => {
     void load();
-  }, [filterKind, filterId, statusFilter, showEmpty]);
+  }, [scope, statusFilter, showEmpty]);
 
   const mappingFor = (run: RunSummary) =>
     run.mappingId != null ? mappings.find((mapping) => mapping.id === run.mappingId) : undefined;
 
-  const toggleRun = async (run: RunSummary) => {
-    const next = new Set(openRuns);
-    if (next.has(run.id)) {
-      next.delete(run.id);
-    } else {
-      next.add(run.id);
-      if (!expanded[run.id]) {
-        const detail = await window.fileshuttleAPI.history.getDetail(run.id);
-        setExpanded((current) => ({ ...current, [run.id]: detail }));
-      }
+  const openFiles = async (run: RunSummary) => {
+    setFilesFor(run);
+    if (!expanded[run.id]) {
+      const detail = await window.fileshuttleAPI.history.getDetail(run.id);
+      setExpanded((current) => ({ ...current, [run.id]: detail }));
     }
-    setOpenRuns(next);
-  };
-
-  const toggleJob = (rootId: number) => {
-    const next = new Set(openJobs);
-    if (next.has(rootId)) next.delete(rootId);
-    else next.add(rootId);
-    setOpenJobs(next);
   };
 
   // Work out, from the run's recorded files, exactly what Undo will do and say so first.
@@ -395,158 +386,188 @@ export default function History() {
       if (result.filesDeleted) parts.push(`removed ${result.filesDeleted}`);
       if (result.filesSkipped) parts.push(`skipped ${result.filesSkipped}`);
       if (result.filesErrored) parts.push(`errored ${result.filesErrored}`);
-      setSnackbar(`Undo finished: ${parts.length ? parts.join(', ') : 'nothing to do'}. Open the new history entry for details.`);
+      setSnackbar(`Undo finished: ${parts.length ? parts.join(', ') : 'nothing to do'}. It is listed at the top of History.`);
     } catch (err) {
       setSnackbar(`Undo failed: ${errorMessage(err)}`);
     }
     await load();
   };
 
+  const filtered = scope !== 'all' || statusFilter !== 'all';
+  let lastDay = '';
+
   return (
-    <div className="history-page">
-      <div className="history-body">
+    <div className="page history-page">
       <h1 className="page-title">History</h1>
 
-      <div style={{ display: 'flex', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
-        <label className="field">
-          Filter by
-          <select
-            value={filterKind}
-            onChange={(e) => {
-              setFilterKind(e.target.value as 'all' | 'job' | 'mapping');
-              setFilterId('all');
-            }}
-          >
-            <option value="all">All runs</option>
-            <option value="job">Job</option>
-            <option value="mapping">Mapping</option>
-          </select>
-        </label>
-        {filterKind === 'job' && (
-          <label className="field">
-            Job
-            <select value={filterId} onChange={(e) => setFilterId(e.target.value)}>
-              <option value="all">All jobs</option>
+      <div className="history-toolbar">
+        <select aria-label="Which runs" value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
+          <option value="all">All jobs</option>
+          {jobs.length > 0 && (
+            <optgroup label="Job">
               {jobs.map((job) => (
-                <option key={job.id} value={job.id}>{job.name}</option>
+                <option key={job.id} value={`job:${job.id}`}>{job.name}</option>
               ))}
-            </select>
-          </label>
-        )}
-        {filterKind === 'mapping' && (
-          <label className="field">
-            Mapping
-            <select value={filterId} onChange={(e) => setFilterId(e.target.value)}>
-              <option value="all">All mappings</option>
+            </optgroup>
+          )}
+          {mappings.length > 0 && (
+            <optgroup label="Step">
               {mappings.map((mapping) => {
                 const job = jobs.find((j) => j.id === mapping.jobId);
                 return (
-                  <option key={mapping.id} value={mapping.id}>
+                  <option key={mapping.id} value={`mapping:${mapping.id}`}>
                     {job ? `${job.name} › ` : ''}{mapping.name}
                   </option>
                 );
               })}
-            </select>
-          </label>
+            </optgroup>
+          )}
+        </select>
+        <select aria-label="Status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'all' | RunStatus)}>
+          <option value="all">Any result</option>
+          {RUN_STATUSES.map((status) => (
+            <option key={status} value={status}>{statusText(status)}</option>
+          ))}
+        </select>
+        {statusFilter === 'all' && (
+          <Switch
+            checked={showEmpty}
+            onChange={setShowEmpty}
+            label="Include runs that found nothing"
+          />
         )}
-        <label className="field">
-          Status
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | RunStatus)}
-          >
-            <option value="all">All statuses</option>
-            {RUN_STATUSES.map((status) => (
-              <option key={status} value={status}>{runStatusLabel(status)}</option>
-            ))}
-          </select>
-        </label>
-        <label className="switch-row">
-          <input type="checkbox" checked={showEmpty} onChange={(e) => setShowEmpty(e.target.checked)} />
-          Show runs with no files moved (failed runs are always shown)
-        </label>
       </div>
 
-      {!entries.length ? (
+      {entries === null ? null : !entries.length ? (
         <div className="empty-state">
-          {statusFilter !== 'all'
-            ? 'No runs match this status.'
-            : showEmpty
-              ? 'No runs yet.'
-              : 'No runs with moved files yet.'}
+          <p>
+            {filtered
+              ? 'No runs match these filters.'
+              : showEmpty
+                ? 'Nothing has run yet. Runs show up here as soon as a job runs.'
+                : 'No runs that moved files yet.'}
+          </p>
+          {filtered && (
+            <button
+              className="outline"
+              onClick={() => {
+                setScope('all');
+                setStatusFilter('all');
+              }}
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       ) : (
         entries.map((entry) => {
+          const day = dayLabel(entryStart(entry));
+          const heading = day !== lastDay ? <h2 className="history-day">{day}</h2> : null;
+          lastDay = day;
+
           if (entry.kind === 'standalone') {
             const run = entry.run;
+            const isSystem = run.triggerType === 'system';
             return (
-              <div key={run.id} className="card">
-                <MappingRunRow
-                  run={run}
-                  mapping={mappingFor(run)}
-                  isOpen={openRuns.has(run.id)}
-                  expanded={expanded[run.id]}
-                  errors={errorDetails[run.id]}
-                  onToggle={() => void toggleRun(run)}
-                  onUndo={() => void requestUndo(run)}
-                />
-              </div>
+              <Fragment key={run.id}>
+                {heading}
+                <article className="card run-card">
+                  <div className="run-head">
+                    <div className="run-head-main">
+                      <div className="run-title">
+                        <StatusBadge counts={run} />
+                        <strong>{run.mappingNameSnapshot}</strong>
+                      </div>
+                      <div className="run-sub">
+                        {clockTime(run.startedAt)} · {triggerWord(run.triggerType)}
+                        {isSystem ? (run.errorMessage ? ` · ${run.errorMessage}` : '') : ` · ${countsSummary(run)}`}
+                      </div>
+                    </div>
+                  </div>
+                  {!isSystem && (
+                    <div className="run-steps">
+                      <StepRow
+                        run={run}
+                        mapping={mappingFor(run)}
+                        errors={errorDetails[run.id]}
+                        showTitle={false}
+                        onFiles={() => void openFiles(run)}
+                        onUndo={() => void requestUndo(run)}
+                      />
+                    </div>
+                  )}
+                </article>
+              </Fragment>
             );
           }
 
-          const jobOpen = openJobs.has(entry.rootId);
+          const took = duration(entry.startedAt, entry.finishedAt);
+          const single = entry.steps.length === 1;
           return (
-            <div key={`job-${entry.rootId}`} className="card">
-              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                <button className="text" onClick={() => toggleJob(entry.rootId)} style={{ padding: 0 }}>
-                  {jobOpen ? '▲' : '▼'}
-                </button>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <StatusBadge counts={entry.totals} />
-                    <strong>{entry.jobName}</strong>
-                    <span className="muted">{entry.steps.length} mapping{entry.steps.length === 1 ? '' : 's'}</span>
-                  </div>
-                  <div className="muted">
-                    ({entry.triggerType}, job) · {entry.startedAt} → {entry.finishedAt} · {totalsSummary(entry.totals)}
-                  </div>
-                  {jobOpen && (
-                    <div className="history-steps">
-                      {entry.steps.map((run) => (
-                        <div key={run.id} className="history-step">
-                          <MappingRunRow
-                            run={run}
-                            mapping={mappingFor(run)}
-                            isOpen={openRuns.has(run.id)}
-                            expanded={expanded[run.id]}
-                            errors={errorDetails[run.id]}
-                            onToggle={() => void toggleRun(run)}
-                            onUndo={() => void requestUndo(run)}
-                          />
-                        </div>
-                      ))}
+            <Fragment key={`job-${entry.rootId}`}>
+              {heading}
+              <article className="card run-card">
+                <div className="run-head">
+                  <div className="run-head-main">
+                    <div className="run-title">
+                      <StatusBadge counts={entry.totals} />
+                      <strong>{entry.jobName}</strong>
                     </div>
-                  )}
+                    <div className="run-sub">
+                      {clockTime(entry.startedAt)} · {triggerWord(entry.triggerType)}
+                      {took ? ` · took ${took}` : ''} · {countsSummary(entry.totals)}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
+                <div className="run-steps">
+                  {entry.steps.map((run) => (
+                    <StepRow
+                      key={run.id}
+                      run={run}
+                      mapping={mappingFor(run)}
+                      errors={errorDetails[run.id]}
+                      showTitle={!single || run.mappingNameSnapshot !== entry.jobName}
+                      onFiles={() => void openFiles(run)}
+                      onUndo={() => void requestUndo(run)}
+                    />
+                  ))}
+                </div>
+              </article>
+            </Fragment>
           );
         })
       )}
-      </div>
 
-      <footer className="status-legend">
+      <footer className="status-legend" aria-label="What the results mean">
         {RUN_STATUSES.map((status) => (
           <span key={status} className="status-legend-item">
-            <span className={`badge ${runStatusClass(status)}`}>{runStatusLabel(status)}</span>
+            <span className={`badge ${runStatusClass(status)}`}>{statusText(status)}</span>
             <span className="muted">{runStatusMeaning(status)}</span>
           </span>
         ))}
       </footer>
 
+      {filesFor && (
+        <Drawer
+          title={filesFor.mappingNameSnapshot}
+          subtitle={`${dayLabel(filesFor.startedAt)}, ${clockTime(filesFor.startedAt)} · ${countsSummary(filesFor)}`}
+          onClose={() => setFilesFor(null)}
+          footer={
+            <>
+              <span className="spacer" />
+              <button type="button" className="primary" onClick={() => setFilesFor(null)}>Close</button>
+            </>
+          }
+        >
+          <PathLines mapping={mappingFor(filesFor)} />
+          <div style={{ height: 8 }} />
+          <FileDetails expanded={expanded[filesFor.id]} />
+        </Drawer>
+      )}
+
       {confirmUndo && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Undo this run?</h3>
             <p style={{ marginBottom: 4 }}>
               Undoing &quot;{confirmUndo.run.mappingNameSnapshot}&quot; will:
@@ -584,9 +605,7 @@ export default function History() {
         </div>
       )}
 
-      {snackbar && (
-        <div className="snackbar" onClick={() => setSnackbar('')}>{snackbar}</div>
-      )}
+      <Snackbar message={snackbar} onDone={() => setSnackbar('')} />
     </div>
   );
 }

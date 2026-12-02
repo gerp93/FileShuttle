@@ -4,6 +4,8 @@ import { cleanFolderInput, validateMappingPaths } from '../../shared/pathSafety'
 import { validateFilters } from '../../shared/validation';
 import FilterGroupsEditor from './FilterGroupsEditor';
 import FolderField from './FolderField';
+import Icon from './Icon';
+import { Switch } from './ui';
 
 export const ACTION_TYPES = [
   ['move', 'Move to destination folder'],
@@ -93,12 +95,10 @@ export function draftToInput(draft: MappingDraft, workerId: string | null): { in
   const sourcePath = cleanFolderInput(draft.sourcePath);
   const destPath = draft.actionType === 'delete' ? '' : cleanFolderInput(draft.destPath);
   if (!name || !sourcePath || (draft.actionType !== 'delete' && !destPath)) {
-    return {
-      error:
-        draft.actionType !== 'delete'
-          ? 'Name, source folder, and destination folder are all required.'
-          : 'Name and source folder are required.',
-    };
+    const missing = [!name && 'a name', !sourcePath && 'a source folder', draft.actionType !== 'delete' && !destPath && 'a destination folder'].filter(
+      Boolean
+    ) as string[];
+    return { error: `Needs ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing[missing.length - 1]}` : missing[0]}.` };
   }
   const filterProblem = validateFilters(draft.filters);
   if (filterProblem) return { error: filterProblem };
@@ -136,6 +136,16 @@ export function draftSummary(draft: MappingDraft): string {
   return `${action.split(' ')[0]} · ${from} → ${cleanFolderInput(draft.destPath) || '(no destination yet)'}`;
 }
 
+const ACTION_HINTS: Record<ActionType, string> = {
+  move: 'Into another folder',
+  copy: 'Originals stay put',
+  delete: 'To the Recycle Bin',
+  zip: 'One .zip per item',
+  unzip: 'Extract .zip files',
+};
+
+const ACTION_NAMES: Record<ActionType, string> = { move: 'Move', copy: 'Copy', delete: 'Delete', zip: 'Zip', unzip: 'Unzip' };
+
 interface Props {
   draft: MappingDraft;
   onChange: (draft: MappingDraft) => void;
@@ -144,155 +154,174 @@ interface Props {
   remote: boolean;
 }
 
-/** Every setting of one mapping: the fields the old mapping editor had, without the save buttons. */
+/** Every setting of one step, grouped into what it does, where, which files, and options. */
 export default function MappingFields({ draft, onChange, workerId, remote }: Props) {
   const set = <K extends keyof MappingDraft>(field: K, value: MappingDraft[K]) => onChange({ ...draft, [field]: value });
-  const id = (name: string) => `${draft.key}-${name}`;
   const { actionType, conflictPolicy } = draft;
+  const canKeepNewest = actionType !== 'copy' && actionType !== 'zip';
 
   return (
     <div>
-      <label className="field" style={{ marginBottom: 12 }}>
-        Mapping name
-        <input type="text" value={draft.name} onChange={(e) => set('name', e.target.value)} />
-      </label>
+      <section className="form-section">
+        <h3>What it does</h3>
+        <div className="stack">
+          <label className="field">
+            Step name
+            <input
+              type="text"
+              value={draft.name}
+              placeholder="e.g. PDFs to Documents"
+              onChange={(e) => set('name', e.target.value)}
+            />
+          </label>
+          <div className="choice-grid" role="radiogroup" aria-label="Action">
+            {ACTION_TYPES.map(([k]) => (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={actionType === k}
+                className={`choice${actionType === k ? ' selected' : ''}`}
+                onClick={() => set('actionType', k as ActionType)}
+              >
+                <strong>{ACTION_NAMES[k]}</strong>
+                <span>{ACTION_HINTS[k]}</span>
+              </button>
+            ))}
+          </div>
 
-      <FolderField
-        workerId={workerId}
-        remote={remote}
-        label="Source folder"
-        value={draft.sourcePath}
-        role="source"
-        browseTitle="Choose source folder"
-        onChange={(value) => set('sourcePath', value)}
-      />
+          {actionType === 'delete' && (
+            <div className="notice warn">
+              <Icon name="alert" size={16} />
+              <p>
+                Matching files go to the Recycle Bin, not to another folder. On Windows, History → Undo can restore
+                them while they are still in the bin; once it is emptied they are gone.
+              </p>
+            </div>
+          )}
+          {actionType === 'unzip' && (
+            <p className="hint" style={{ margin: 0 }}>
+              Each matching .zip is extracted into a same-named subfolder of the destination, then the original zip
+              goes to the Recycle Bin. Add an extension filter for &quot;zip&quot; below so only zip files are picked up.
+            </p>
+          )}
+          {actionType === 'zip' && (
+            <p className="hint" style={{ margin: 0 }}>
+              Each file or folder directly inside the source is compressed into its own .zip in the destination.
+              Originals are left in place, and each folder&apos;s full contents are always included.
+            </p>
+          )}
+        </div>
+      </section>
 
-      <label className="field" style={{ marginBottom: 12 }}>
-        Action
-        <select value={actionType} onChange={(e) => set('actionType', e.target.value as ActionType)}>
-          {ACTION_TYPES.map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-      </label>
-
-      {actionType === 'delete' && (
-        <p className="error-text">
-          Matching files are moved to the Recycle Bin — not to a destination folder.
-          On Windows, History → Undo can restore them while they are still in the Recycle
-          Bin; once the bin is emptied they are gone.
-        </p>
-      )}
-
-      {actionType === 'unzip' && (
-        <p className="muted">
-          Matching .zip files are extracted into a same-named subfolder of the destination
-          folder, then the original zip is moved to the Recycle Bin. Add an extension filter
-          for &quot;zip&quot; below so only zip files are picked up.
-        </p>
-      )}
-
-      {actionType === 'zip' && (
-        <p className="muted">
-          Each file or folder directly inside the source folder is compressed into its own
-          .zip file in the destination folder. Originals are left in place, and each folder&apos;s
-          full contents are always included.
-        </p>
-      )}
-
-      {actionType !== 'delete' && (
+      <section className="form-section">
+        <h3>Folders</h3>
         <FolderField
           workerId={workerId}
           remote={remote}
-          label="Destination folder"
-          value={draft.destPath}
-          role="destination"
-          browseTitle="Choose destination folder"
-          onChange={(value) => set('destPath', value)}
+          label={actionType === 'delete' ? 'Delete files in' : 'From'}
+          value={draft.sourcePath}
+          role="source"
+          browseTitle="Choose source folder"
+          onChange={(value) => set('sourcePath', value)}
         />
-      )}
+        {actionType !== 'delete' && (
+          <FolderField
+            workerId={workerId}
+            remote={remote}
+            label="To"
+            value={draft.destPath}
+            role="destination"
+            browseTitle="Choose destination folder"
+            onChange={(value) => set('destPath', value)}
+          />
+        )}
+        {actionType !== 'zip' && (
+          <Switch
+            checked={draft.recursive}
+            onChange={(v) => set('recursive', v)}
+            label="Include subfolders"
+            hint="Also look inside folders within the source."
+          />
+        )}
+      </section>
 
-      {actionType !== 'zip' && (
-        <div className="switch-row" style={{ marginBottom: 8 }}>
-          <input type="checkbox" id={id('recursive')} checked={draft.recursive} onChange={(e) => set('recursive', e.target.checked)} />
-          <label htmlFor={id('recursive')}>Include subfolders (recursive)</label>
-        </div>
-      )}
+      <section className="form-section">
+        <h3>Which files</h3>
+        <p className="hint">Leave empty to include every file.</p>
+        <FilterGroupsEditor filters={draft.filters} onChange={(filters) => set('filters', filters)} />
+      </section>
 
-      {actionType !== 'delete' && (
-        <label className="field" style={{ marginBottom: 12 }}>
-          {actionType === 'zip'
-            ? 'If a zip file already exists at the destination'
-            : actionType === 'unzip'
-            ? 'If a folder already exists at the destination'
-            : 'If a file already exists at the destination'}
-          <select value={conflictPolicy} onChange={(e) => set('conflictPolicy', e.target.value as ConflictPolicy)}>
-            {CONFLICT_POLICIES.map(([k, v]) => (
-              <option key={k} value={k}>{v}</option>
-            ))}
-          </select>
-        </label>
-      )}
-
-      <div className="switch-row" style={{ marginBottom: 12 }}>
-        <input type="checkbox" id={id('enabled')} checked={draft.enabled} onChange={(e) => set('enabled', e.target.checked)} />
-        <label htmlFor={id('enabled')}>Enabled (switched off, the job skips this mapping)</label>
-      </div>
-
-      <div className="page-header">
-        <span>Filters (leave empty to move every file)</span>
-      </div>
-
-      <FilterGroupsEditor filters={draft.filters} onChange={(filters) => set('filters', filters)} />
-
-      {actionType !== 'copy' && actionType !== 'zip' && (
-        <div style={{ marginTop: 8, marginBottom: 12 }}>
-          <div className="switch-row" style={{ marginBottom: 8 }}>
-            <input
-              type="checkbox"
-              id={id('keep-newest')}
-              checked={draft.keepNewestEnabled}
-              onChange={(e) => set('keepNewestEnabled', e.target.checked)}
-            />
-            <label htmlFor={id('keep-newest')}>Keep the newest matching files in this folder</label>
-          </div>
-          {draft.keepNewestEnabled && (
-            <label className="field" style={{ maxWidth: 220 }}>
-              How many to keep
-              <input
-                type="number"
-                min={1}
-                value={draft.keepNewestCount}
-                onChange={(e) => set('keepNewestCount', e.target.value)}
-              />
+      <section className="form-section">
+        <h3>Options</h3>
+        <div className="stack">
+          {actionType !== 'delete' && (
+            <label className="field">
+              {actionType === 'zip'
+                ? 'If a zip file already exists at the destination'
+                : actionType === 'unzip'
+                  ? 'If a folder already exists at the destination'
+                  : 'If a file already exists at the destination'}
+              <select value={conflictPolicy} onChange={(e) => set('conflictPolicy', e.target.value as ConflictPolicy)}>
+                {CONFLICT_POLICIES.map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
             </label>
           )}
-          {draft.keepNewestEnabled && (
-            <div className="switch-row" style={{ marginTop: 8 }}>
-              <input
-                type="checkbox"
-                id={id('keep-newest-per-extension')}
-                checked={draft.keepNewestPerExtension}
-                onChange={(e) => set('keepNewestPerExtension', e.target.checked)}
+
+          {canKeepNewest && (
+            <div>
+              <Switch
+                checked={draft.keepNewestEnabled}
+                onChange={(v) => set('keepNewestEnabled', v)}
+                label="Keep the newest files where they are"
+                hint={
+                  <>
+                    Files that match are ranked by last modified time; the newest stay and the rest are{' '}
+                    {actionType === 'delete' ? 'deleted' : actionType === 'unzip' ? 'unzipped' : 'moved'}. Handy for
+                    pruning a backup folder.
+                  </>
+                }
               />
-              <label htmlFor={id('keep-newest-per-extension')}>Count each file extension separately</label>
+              {draft.keepNewestEnabled && (
+                <div className="nested-option">
+                  <label className="field" style={{ maxWidth: 200 }}>
+                    How many to keep
+                    <input
+                      type="number"
+                      min={1}
+                      value={draft.keepNewestCount}
+                      onChange={(e) => set('keepNewestCount', e.target.value)}
+                    />
+                  </label>
+                  <Switch
+                    checked={draft.keepNewestPerExtension}
+                    onChange={(v) => set('keepNewestPerExtension', v)}
+                    label="Count each file extension separately"
+                    hint="e.g. keep the 3 newest .zip and the 3 newest .bak"
+                  />
+                </div>
+              )}
             </div>
           )}
-          <p className="muted" style={{ margin: '8px 0 0' }}>
-            After filters match, files are ranked by last modified time. The newest N stay;
-            the rest are {actionType === 'delete' ? 'deleted' : actionType === 'unzip' ? 'unzipped' : 'moved'}.
-            Pair this with a copy/move mapping in the same job to prune a backup folder.
-          </p>
-        </div>
-      )}
 
-      {(actionType === 'delete' || conflictPolicy === 'overwrite') && (
-        <p className="muted">
-          This mapping {actionType === 'delete' ? 'deletes files' : 'can replace existing files'}. Use Preview to
-          check exactly which files it would touch before you rely on it.
-          {actionType !== 'delete' && ' Replaced files are sent to the Recycle Bin first (you can change this in Settings).'}
-        </p>
-      )}
+          <Switch
+            checked={draft.enabled}
+            onChange={(v) => set('enabled', v)}
+            label="Step is on"
+            hint="When off, the job skips this step."
+          />
+        </div>
+
+        {(actionType === 'delete' || conflictPolicy === 'overwrite') && (
+          <p className="hint" style={{ marginTop: 14 }}>
+            This step {actionType === 'delete' ? 'deletes files' : 'can replace existing files'}. Use Preview to check
+            exactly which files it would touch before you rely on it.
+            {actionType !== 'delete' && ' Replaced files go to the Recycle Bin first (you can change this in Settings).'}
+          </p>
+        )}
+      </section>
     </div>
   );
 }

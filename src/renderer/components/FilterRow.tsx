@@ -1,4 +1,5 @@
 import { FilterRule } from '../../shared/types';
+import Icon from './Icon';
 
 const FIELD_LABELS: Record<string, string> = {
   extension: 'File extension',
@@ -46,35 +47,31 @@ export default function FilterRow({ rule, onChange, onRemove }: Props) {
 
   return (
     <div className="filter-row">
-      <label className="field">
-        Field
-        <select value={rule.field} onChange={(e) => setField(e.target.value)}>
-          {Object.entries(FIELD_LABELS).map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-      </label>
-      <label className="field">
-        Operator
-        <select
-          value={rule.operator}
-          onChange={(e) => onChange({ ...rule, operator: e.target.value as FilterRule['operator'] })}
-        >
-          {operators.map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-      </label>
-      <label className="field grow">
-        Value
-        <input
-          type="text"
-          value={rule.value}
-          placeholder={VALUE_HINTS[rule.field]}
-          onChange={(e) => onChange({ ...rule, value: e.target.value })}
-        />
-      </label>
-      <button className="text danger" onClick={onRemove} title="Remove filter">✕</button>
+      <select aria-label="What to check" value={rule.field} onChange={(e) => setField(e.target.value)}>
+        {Object.entries(FIELD_LABELS).map(([k, v]) => (
+          <option key={k} value={k}>{v}</option>
+        ))}
+      </select>
+      <select
+        aria-label="How to compare"
+        value={rule.operator}
+        disabled={operators.length === 1}
+        onChange={(e) => onChange({ ...rule, operator: e.target.value as FilterRule['operator'] })}
+      >
+        {operators.map(([k, v]) => (
+          <option key={k} value={k}>{v}</option>
+        ))}
+      </select>
+      <input
+        type="text"
+        aria-label="Value"
+        value={rule.value}
+        placeholder={VALUE_HINTS[rule.field]}
+        onChange={(e) => onChange({ ...rule, value: e.target.value })}
+      />
+      <button type="button" className="icon-button danger" onClick={onRemove} title="Remove this condition" aria-label="Remove this condition">
+        <Icon name="close" size={16} />
+      </button>
     </div>
   );
 }

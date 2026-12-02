@@ -27,23 +27,30 @@ export default function FilterGroupsEditor({ filters, onChange }: Props) {
         const members = filters.map((rule, index) => ({ rule, index })).filter(({ rule }) => rule.group === group);
         return (
           <div key={group}>
-            {boxIndex > 0 && <p className="muted filter-join">AND</p>}
+            {boxIndex > 0 && (
+              <div className="filter-join-and">
+                <span className="muted filter-join">AND</span>
+              </div>
+            )}
             <div className="filter-group">
+              {members.length > 1 && <p className="filter-group-label">Any one of these:</p>}
               {members.map(({ rule, index }, memberIndex) => (
                 <div key={index}>
                   {memberIndex > 0 && <p className="muted filter-join">OR</p>}
                   <FilterRow rule={rule} onChange={(updated) => update(index, updated)} onRemove={() => remove(index)} />
                 </div>
               ))}
-              <button className="text" onClick={() => addToGroup(group)}>+ Or another condition</button>
+              <button type="button" className="text" onClick={() => addToGroup(group)}>+ Or another condition</button>
             </div>
           </div>
         );
       })}
-      <button className="text" onClick={addGroup}>{filters.length ? '+ And another condition' : '+ Add filter'}</button>
-      {filters.length > 0 && (
-        <p className="muted" style={{ margin: '8px 0 0' }}>
-          A file is picked up when it satisfies every box. Within a box, matching any one row is enough.
+      <button type="button" className="text" style={{ marginTop: filters.length ? 6 : 0 }} onClick={addGroup}>
+        {filters.length ? '+ And another condition' : '+ Add filter'}
+      </button>
+      {groupIds.length > 1 && (
+        <p className="hint" style={{ margin: '6px 0 0' }}>
+          A file is picked up when it passes every box. Inside a box, passing any one row is enough.
         </p>
       )}
     </div>

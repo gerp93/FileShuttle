@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FolderListing } from '../../shared/types';
 import { errorMessage } from '../utils/errors';
+import Icon from './Icon';
 
 interface Props {
   title: string;
@@ -44,7 +45,7 @@ export default function FolderBrowserDialog({ title, startAt, onPick, onCancel, 
 
   return (
     <div className="dialog-overlay">
-      <div className="dialog folder-browser">
+      <div className="dialog folder-browser" role="dialog" aria-modal="true">
         <h3 style={{ marginTop: 0 }}>{title}</h3>
         <form
           className="field-row"
@@ -61,7 +62,8 @@ export default function FolderBrowserDialog({ title, startAt, onPick, onCancel, 
         </form>
         <div className="folder-browser-nav">
           <button className="outline" disabled={!listing || listing.parent === null || loading} onClick={() => void open(listing?.parent ?? null)}>
-            ↑ Up
+            <Icon name="up" size={16} />
+            Up
           </button>
           <button className="outline" disabled={loading} onClick={() => void open(null)}>Drives</button>
         </div>
@@ -74,7 +76,9 @@ export default function FolderBrowserDialog({ title, startAt, onPick, onCancel, 
           {!loading &&
             listing?.folders.map((folder) => (
               <button key={folder.path} type="button" className="folder-browser-item" onClick={() => void open(folder.path)}>
-                📁 {folder.name}
+                <Icon name="folder" size={18} />
+                <span className="grow">{folder.name}</span>
+                <Icon name="right" size={16} />
               </button>
             ))}
           {!loading && listing?.truncated && <p className="muted">Only the first folders are shown. Type the path to go further.</p>}
