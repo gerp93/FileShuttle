@@ -1,29 +1,20 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { isDestructiveMapping, JobPreview, JobRecord, RunProgressEvent, RunStats } from '../../shared/types';
+import {
+  computeRunStatus,
+  isDestructiveMapping,
+  JobPreview,
+  JobRecord,
+  runStatusClass,
+  RunProgressEvent,
+  RunStats,
+} from '../../shared/types';
 import { errorMessage } from '../utils/errors';
+import { ACTION_VERBS, countsSummary, plural, relativeTime, scheduleSummary, statusText } from '../utils/format';
+import Icon from './Icon';
+import PathText from './PathText';
 import PreviewDialog from './PreviewDialog';
-
-function scheduleSummary(record: JobRecord): string {
-  const catchUp = record.catchUp ? ' · catches up' : '';
-  if (record.scheduleType === 'interval') return `Every ${record.scheduleIntervalMinutes} min${catchUp}`;
-  if (record.scheduleType === 'daily_at') return `Daily at ${record.scheduleDailyTimes.join(', ')}${catchUp}`;
-  if (record.scheduleType === 'watch') return `Watching for new files${catchUp}`;
-  return 'Manual only';
-}
-
-function relativeTime(iso: string): string {
-  const when = new Date(iso);
-  const seconds = (Date.now() - when.getTime()) / 1000;
-  if (seconds < 60) return 'just now';
-  const minutes = seconds / 60;
-  if (minutes < 60) return `${Math.floor(minutes)} min ago`;
-  const hours = minutes / 60;
-  if (hours < 24) return `${Math.floor(hours)} hr ago`;
-  const days = hours / 24;
-  if (days < 7) return `${Math.floor(days)} day${days >= 2 ? 's' : ''} ago`;
-  return when.toISOString().slice(0, 10);
-}
+import { OverflowMenu } from './ui';
 
 function progressLine(p: RunProgressEvent): string {
   if (p.phase === 'queued') {
@@ -44,7 +35,7 @@ interface Props {
 export default function JobCard({ record, onChanged, machineName }: Props) {
   const navigate = useNavigate();
   const [stats, setStats] = useState<RunStats | null>(null);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
   const [running, setRunning] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [preview, setPreview] = useState<JobPreview | null>(null);
@@ -76,35 +67,30 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
   }, [record.id]);
 
   const busy = running || progress !== null;
-
+  const empty = record.steps.length === 0;
   const hasDestructiveStep = record.steps.some((step) => step.enabled && isDestructiveMapping(step));
-
-  const statsLine = () => {
-    if (!stats) return '';
-    if (!stats.lastRun) return `Never run   ·   ${stats.runCount} run${stats.runCount !== 1 ? 's' : ''} total`;
-    const last = stats.lastRun;
-    const runLabel = `${stats.runCount} run${stats.runCount !== 1 ? 's' : ''} total`;
-    return `Last run ${relativeTime(last.startedAt)} — moved ${last.filesMoved}, copied ${last.filesCopied}, deleted ${last.filesDeleted}, zipped ${last.filesZipped}, extracted ${last.filesExtracted}, skipped ${last.filesSkipped}, errored ${last.filesErrored}   ·   ${runLabel}`;
-  };
+  const lastRun = stats?.lastRun ?? null;
+  const lastStatus = lastRun ? computeRunStatus(lastRun) : null;
 
   const runNow = async () => {
     setRunning(true);
+    setStatus(null);
     try {
       const result = await window.fileshuttleAPI.jobs.run(record.id);
       if (result.queuedFor) {
         // Nothing ran: it will when that machine connects. The card shows the wait until then.
-        setStatus('');
         const active = await window.fileshuttleAPI.jobs.getActive();
         setProgress(active.find((event) => event.jobId === record.id) ?? null);
         return;
       }
-      setStatus(
-        (result.cancelled ? 'Cancelled — ' : '') +
-          `Moved ${result.filesMoved}, copied ${result.filesCopied}, deleted ${result.filesDeleted}, zipped ${result.filesZipped}, extracted ${result.filesExtracted}, skipped ${result.filesSkipped}, errored ${result.filesErrored}`
-      );
+      const summary = countsSummary(result);
+      setStatus({
+        text: `${result.cancelled ? 'Cancelled — ' : 'Finished — '}${summary.charAt(0).toUpperCase()}${summary.slice(1)}.`,
+        error: result.filesErrored > 0,
+      });
       setStats(await window.fileshuttleAPI.jobs.getStats(record.id));
     } catch (err) {
-      setStatus(`Run failed: ${errorMessage(err)}`);
+      setStatus({ text: `Run failed: ${errorMessage(err)}`, error: true });
     } finally {
       setRunning(false);
     }
@@ -121,7 +107,7 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
     try {
       setPreview(await window.fileshuttleAPI.jobs.preview(record.id));
     } catch (err) {
-      setStatus(`Preview failed: ${errorMessage(err)}`);
+      setStatus({ text: `Preview failed: ${errorMessage(err)}`, error: true });
     } finally {
       setPreviewing(false);
     }
@@ -153,76 +139,128 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
       const id = await window.fileshuttleAPI.jobs.clone(record.id);
       navigate(`/jobs/${id}`);
     } catch (err) {
-      setStatus(`Duplicate failed: ${errorMessage(err)}`);
+      setStatus({ text: `Duplicate failed: ${errorMessage(err)}`, error: true });
     }
   };
 
-  return (
-    <div className="card">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-        <span className="card-title" style={{ flex: 1 }}>{record.name}</span>
-        <span className="muted">{record.enabled ? 'Enabled' : 'Disabled'}</span>
-        <input type="checkbox" checked={record.enabled} onChange={(e) => void toggleEnabled(e.target.checked)} />
-      </div>
+  const edit = () => navigate(`/jobs/${record.id}`);
 
-      <div className="muted" style={{ marginBottom: 8 }}>
-        {record.steps.length === 0 ? (
-          <div>No mappings in this job yet.</div>
-        ) : (
-          record.steps.map((step, i) => (
-            <div key={`${step.id}-${i}`} style={{ overflowWrap: 'anywhere' }}>
-              {i + 1}. {step.name} — {step.actionType}
-              {step.actionType === 'delete' ? ` ${step.sourcePath}` : ` ${step.sourcePath} → ${step.destPath}`}
-              {!step.enabled && ' (off, skipped)'}
+  return (
+    <article className={`card job-card${record.enabled ? '' : ' is-off'}`}>
+      <div className="job-card-main">
+        <div className="job-card-top">
+          <div className="job-card-title">
+            <button type="button" onClick={edit} title="Edit this job">{record.name}</button>
+            <div className="job-meta">
+              <span title={record.catchUp ? 'Catches up on missed runs' : undefined}>
+                <Icon name="clock" size={14} />
+                {scheduleSummary(record)}
+                {record.catchUp && record.scheduleType !== 'manual' ? ' · catches up' : ''}
+              </span>
+              {machineName && (
+                <span>
+                  <Icon name="machine" size={14} />
+                  {machineName}
+                </span>
+              )}
+              {!record.enabled && <span>Off — schedule paused</span>}
             </div>
-          ))
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={record.enabled}
+            aria-label={record.enabled ? `Turn off ${record.name}` : `Turn on ${record.name}`}
+            title={record.enabled ? 'On: runs on its schedule' : 'Off: does not run on its schedule'}
+            onChange={(e) => void toggleEnabled(e.target.checked)}
+          />
+        </div>
+
+        {empty ? (
+          <p className="muted" style={{ margin: '12px 0 0' }}>No steps yet. Edit the job to add what it should do.</p>
+        ) : (
+          <ol className="job-steps">
+            {record.steps.map((step, i) => (
+              <li
+                key={`${step.id}-${i}`}
+                className={`job-step${step.enabled ? '' : ' is-off'}`}
+                title={`${step.name}${step.enabled ? '' : ' (off, skipped)'}`}
+              >
+                <span className="step-num">{i + 1}</span>
+                <span className={`action-pill ${step.actionType}`}>{ACTION_VERBS[step.actionType]}</span>
+                <span className="route">
+                  <PathText path={step.sourcePath} />
+                  {step.actionType !== 'delete' && (
+                    <>
+                      <Icon name="arrow" size={13} />
+                      <PathText path={step.destPath} />
+                    </>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+
+        {progress && (
+          <div className="job-progress" role="status">
+            <div className="job-progress-line">
+              <span>{progressLine(progress)}</span>
+              <button className="text danger" onClick={() => void cancelRun()} disabled={cancelling}>
+                {cancelling ? 'Cancelling…' : 'Cancel'}
+              </button>
+            </div>
+            {progress.phase === 'processing' && progress.total != null && progress.total > 0 && (
+              <progress value={progress.processed} max={progress.total} />
+            )}
+          </div>
+        )}
+        {status && (
+          <p className={`job-status ${status.error ? 'error-text' : 'muted'}`} role="status">
+            {status.text}
+          </p>
         )}
       </div>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-        <span className="badge">⏱ {scheduleSummary(record)}</span>
-        {machineName && <span className="badge">🖥 {machineName}</span>}
-        <span className="badge">
-          {record.steps.length} mapping{record.steps.length !== 1 ? 's' : ''}
-        </span>
-      </div>
-
-      <p className="muted">{statsLine()}</p>
-      {progress && (
-        <div style={{ marginBottom: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="muted" style={{ flex: 1 }}>{progressLine(progress)}</span>
-            <button className="text danger" onClick={() => void cancelRun()} disabled={cancelling}>
-              {cancelling ? 'Cancelling…' : 'Cancel'}
-            </button>
-          </div>
-          {progress.phase === 'processing' && progress.total != null && progress.total > 0 && (
-            <progress value={progress.processed} max={progress.total} style={{ width: '100%' }} />
-          )}
+      <div className="job-card-foot">
+        <div className="last-run">
+          {lastStatus && <span className={`status-dot ${runStatusClass(lastStatus)}`} title={statusText(lastStatus)} />}
+          <span>
+            {!stats
+              ? ' '
+              : lastRun
+                ? `Last run ${relativeTime(lastRun.startedAt)} · ${countsSummary(lastRun)}`
+                : 'Never run'}
+          </span>
         </div>
-      )}
-      {status && <p className="muted">{status}</p>}
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="primary" onClick={requestRun} disabled={busy || record.steps.length === 0}>
-            {busy ? 'Running...' : 'Run Now'}
-          </button>
+        <div className="button-row">
           <button
             className="outline"
             onClick={() => void openPreview()}
-            disabled={busy || previewing || record.steps.length === 0}
+            disabled={busy || previewing || empty}
             title="See what this job would do, without changing anything"
           >
-            {previewing ? 'Checking...' : 'Preview'}
+            <Icon name="eye" size={16} />
+            {previewing ? 'Checking…' : 'Preview'}
           </button>
-        </div>
-        <div>
-          <button className="text" onClick={() => navigate(`/jobs/${record.id}`)}>Edit</button>
-          <button className="text" onClick={() => void duplicate()} title="A copy of this job and its mappings, switched off">
-            Duplicate
+          <button className="primary" onClick={requestRun} disabled={busy || empty}>
+            <Icon name="play" size={14} />
+            {busy ? 'Running…' : 'Run now'}
           </button>
-          <button className="text danger" onClick={() => setConfirmDelete(true)}>Delete</button>
+          <OverflowMenu
+            label={`More actions for ${record.name}`}
+            items={[
+              { label: 'Edit', icon: 'edit', onSelect: edit },
+              {
+                label: 'Duplicate',
+                icon: 'copy',
+                onSelect: () => void duplicate(),
+                title: 'A copy of this job and its steps, switched off',
+              },
+              { label: 'Delete', icon: 'trash', danger: true, onSelect: () => setConfirmDelete(true) },
+            ]}
+          />
         </div>
       </div>
 
@@ -245,7 +283,7 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
 
       {confirmFirstRun && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Preview this job first?</h3>
             <p>
               &quot;{record.name}&quot; deletes or overwrites files and hasn&apos;t been run before.
@@ -270,19 +308,18 @@ export default function JobCard({ record, onChanged, machineName }: Props) {
 
       {confirmDelete && (
         <div className="dialog-overlay">
-          <div className="dialog">
-            <h3>Delete job?</h3>
+          <div className="dialog" role="dialog" aria-modal="true">
+            <h3>Delete “{record.name}”?</h3>
             <p>
-              &quot;{record.name}&quot; and its {record.steps.length} mapping{record.steps.length !== 1 ? 's' : ''} will be
-              deleted. Their past runs stay in History.
+              The job and its {plural(record.steps.length, 'step')} will be deleted. Past runs stay in History.
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmDelete(false)}>Cancel</button>
-              <button className="primary" onClick={() => void doDelete()}>Delete</button>
+              <button className="primary danger-fill" onClick={() => void doDelete()}>Delete job</button>
             </div>
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }

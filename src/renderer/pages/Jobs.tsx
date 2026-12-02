@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { JobRecord, RunAllSummary, WorkerInfo } from '../../shared/types';
+import Icon from '../components/Icon';
 import JobCard from '../components/JobCard';
+import { Snackbar } from '../components/ui';
+import { countsSummary, plural } from '../utils/format';
 
 function matches(record: JobRecord, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -17,8 +20,12 @@ function matches(record: JobRecord, query: string): boolean {
   );
 }
 
+/** Search only earns its space once there are enough jobs to look through. */
+const SEARCH_FROM = 5;
+
 export default function Jobs() {
-  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const navigate = useNavigate();
+  const [jobs, setJobs] = useState<JobRecord[] | null>(null);
   const [machines, setMachines] = useState<WorkerInfo[]>([]);
   const [search, setSearch] = useState('');
   const [summary, setSummary] = useState('');
@@ -33,15 +40,15 @@ export default function Jobs() {
     void load();
   }, []);
 
-  const filtered = jobs.filter((r) => matches(r, search));
+  const list = jobs ?? [];
+  const filtered = list.filter((r) => matches(r, search));
+  const enabledCount = list.filter((j) => j.enabled && j.steps.length > 0).length;
 
   const runAll = async () => {
     setRunningAll(true);
     try {
       const result: RunAllSummary = await window.fileshuttleAPI.jobs.runAll();
-      setSummary(
-        `Ran ${result.jobCount} enabled job(s): moved ${result.filesMoved}, skipped ${result.filesSkipped}, errored ${result.filesErrored}`
-      );
+      setSummary(`Ran ${plural(result.jobCount, 'job')}: ${countsSummary(result)}.`);
       await load();
     } finally {
       setRunningAll(false);
@@ -49,43 +56,65 @@ export default function Jobs() {
   };
 
   return (
-    <div>
+    <div className="page">
       <div className="page-header">
         <h1 className="page-title">Jobs</h1>
-        <button className="primary" onClick={() => void runAll()} disabled={runningAll}>
-          Run All Enabled
+        {list.length > 0 && (
+          <button
+            className="outline"
+            onClick={() => void runAll()}
+            disabled={runningAll || enabledCount === 0}
+            title="Run every job that is switched on, one after another"
+          >
+            <Icon name="play" size={14} />
+            {runningAll ? 'Running…' : `Run all on (${enabledCount})`}
+          </button>
+        )}
+        <button className="primary" onClick={() => navigate('/jobs/new')}>
+          <Icon name="plus" size={16} />
+          New job
         </button>
-        <Link to="/jobs/new">
-          <button className="primary">New Job</button>
-        </Link>
       </div>
 
-      <label className="field" style={{ marginBottom: 12 }}>
-        Search jobs
-        <input
-          type="text"
-          placeholder="Filter by job or mapping name"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </label>
+      {list.length >= SEARCH_FROM && (
+        <div className="search">
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            aria-label="Search jobs"
+            placeholder="Search by job, step or folder"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      )}
 
-      {summary && <p className="muted">{summary}</p>}
-
-      {!jobs.length ? (
+      {jobs === null ? null : !list.length ? (
         <div className="empty-state">
-          No jobs yet. Create a job and give it the mappings to run, in order.
+          <h2>No jobs yet</h2>
+          <p>A job moves, copies, zips or cleans up files — on demand, on a schedule, or when files arrive.</p>
+          <button className="primary" onClick={() => navigate('/jobs/new')}>
+            <Icon name="plus" size={16} />
+            Create your first job
+          </button>
         </div>
       ) : !filtered.length ? (
-        <div className="empty-state">No jobs match &quot;{search}&quot;.</div>
+        <div className="empty-state">
+          <p>No jobs match &quot;{search}&quot;.</p>
+          <button className="outline" onClick={() => setSearch('')}>Clear search</button>
+        </div>
       ) : (
-        filtered.map((record) => <JobCard
+        filtered.map((record) => (
+          <JobCard
             key={record.id}
             record={record}
             onChanged={load}
             machineName={machines.length > 1 ? machines.find((m) => m.id === record.workerId)?.name : undefined}
-          />)
+          />
+        ))
       )}
+
+      <Snackbar message={summary} onDone={() => setSummary('')} />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   DEFAULT_LOG_RETENTION,
   DEFAULT_UNZIP_LIMITS_SETTING,
@@ -13,10 +14,15 @@ import { isWebMode } from '../utils/platform';
 import RemoteAccessSection from '../components/RemoteAccessSection';
 import MachinesSection from '../components/MachinesSection';
 import HubLinkSection from '../components/HubLinkSection';
+import Icon from '../components/Icon';
+import { Snackbar, Switch } from '../components/ui';
+
+type Tab = 'general' | 'files' | 'history' | 'machines' | 'about';
 
 export default function Settings() {
   // On the phone the PC-only parts (start-up, database file, updates, remote access itself) are hidden.
   const web = isWebMode();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { themeId, setThemeId } = useTheme();
   const [dbPath, setDbPath] = useState('');
   const [isDefaultDb, setIsDefaultDb] = useState(true);
@@ -137,157 +143,190 @@ export default function Settings() {
     }
   };
 
+  const tabs: Array<[Tab, string]> = [
+    ['general', 'General'],
+    ['files', 'Files & safety'],
+    ['history', 'History'],
+    ['machines', web ? 'Machines' : 'Machines & remote'],
+    ['about', web ? 'About' : 'Data & updates'],
+  ];
+  const requested = searchParams.get('tab') as Tab | null;
+  const tab: Tab = requested && tabs.some(([k]) => k === requested) ? requested : 'general';
+  const selectTab = (next: Tab) => setSearchParams(next === 'general' ? {} : { tab: next }, { replace: true });
+
   return (
-    <div>
+    <div className="page">
       <h1 className="page-title">Settings</h1>
 
-      {!web && (
-        <>
-          <h2 style={{ fontSize: 16 }}>Startup &amp; Background</h2>
-          <div className="switch-row" style={{ marginBottom: 8 }}>
-            <input
-              type="checkbox"
-              id="startup"
-              checked={startupEnabled}
-              disabled={!startupSupported}
-              onChange={(e) => {
-                setStartupEnabled(e.target.checked);
-                void window.fileshuttleAPI.settings.setStartup(e.target.checked);
-              }}
-            />
-            <label htmlFor="startup">Start FileShuttle when Windows starts</label>
-          </div>
-          <p className="muted">
-            Closing this window keeps FileShuttle running in the background (system tray)
-            so scheduled mappings keep firing. Use the tray icon to reopen the window or quit.
-          </p>
-          {!startupSupported && (
-            <p className="muted">Start-at-login isn&apos;t supported on this platform yet.</p>
+      <div className="settings-layout">
+        <nav className="settings-nav" role="tablist" aria-label="Settings sections">
+          {tabs.map(([key, text]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => selectTab(key)}>
+              {text}
+            </button>
+          ))}
+        </nav>
+
+        <div role="tabpanel">
+          {tab === 'general' && (
+            <>
+              {!web && (
+                <section className="panel">
+                  <h2>Startup &amp; background</h2>
+                  <p className="hint" style={{ margin: '0 0 14px' }}>
+                    Closing the window keeps FileShuttle running in the system tray so schedules keep firing. Use the
+                    tray icon to reopen the window or quit.
+                  </p>
+                  <Switch
+                    checked={startupEnabled}
+                    disabled={!startupSupported}
+                    onChange={(on) => {
+                      setStartupEnabled(on);
+                      void window.fileshuttleAPI.settings.setStartup(on);
+                    }}
+                    label="Start FileShuttle when Windows starts"
+                    hint={startupSupported ? undefined : 'Start-at-login isn\u2019t supported on this platform yet.'}
+                  />
+                </section>
+              )}
+
+              <section className="panel">
+                <h2>Appearance</h2>
+                <label className="field" style={{ maxWidth: 320 }}>
+                  Theme
+                  <select value={themeId} onChange={(e) => void setThemeId(e.target.value as FletThemeId)}>
+                    {getThemeList().map((t) => (
+                      <option key={t.id} value={t.id}>{t.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </section>
+            </>
           )}
 
-          <hr className="divider" />
-        </>
-      )}
+          {tab === 'files' && (
+            <>
+              <section className="panel">
+                <h2>Replacing files</h2>
+                <Switch
+                  checked={overwriteBackup}
+                  onChange={(on) => {
+                    setOverwriteBackup(on);
+                    void window.fileshuttleAPI.settings.setOverwriteBackup(on);
+                  }}
+                  label="Send replaced files to the Recycle Bin"
+                  hint="When a step overwrites a file, the old one goes to the Recycle Bin first so it can be recovered. Network shares and some removable drives have no Recycle Bin; on those, files can't be replaced while this is on. Turn it off to overwrite without keeping a copy."
+                />
+              </section>
 
-      <h2 style={{ fontSize: 16 }}>Safety</h2>
-      <div className="switch-row" style={{ marginBottom: 8 }}>
-        <input
-          type="checkbox"
-          id="overwrite-backup"
-          checked={overwriteBackup}
-          onChange={(e) => {
-            setOverwriteBackup(e.target.checked);
-            void window.fileshuttleAPI.settings.setOverwriteBackup(e.target.checked);
-          }}
-        />
-        <label htmlFor="overwrite-backup">Send replaced files to the Recycle Bin</label>
+              <section className="panel">
+                <h2>Unzip limits</h2>
+                <p className="hint" style={{ margin: '0 0 14px' }}>
+                  An archive with more entries than this, or that would expand to more than this much data, is not
+                  extracted (it is left where it is and reported). This protects against &quot;zip bombs&quot; that
+                  fill the disk.
+                </p>
+                <div className="remote-form" style={{ marginBottom: 0 }}>
+                  <label className="field">
+                    Max entries per archive
+                    <input type="number" min={1} value={unzipEntries} onChange={(e) => setUnzipEntries(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    Max size per archive (GB)
+                    <input type="number" min={0.1} step={0.5} value={unzipGB} onChange={(e) => setUnzipGB(e.target.value)} />
+                  </label>
+                  <button className="outline" onClick={() => void saveUnzipLimits()}>Save limits</button>
+                </div>
+                {unzipError && <p className="error-text">{unzipError}</p>}
+              </section>
+            </>
+          )}
+
+          {tab === 'history' && (
+            <section className="panel">
+              <h2>Run history</h2>
+              <label className="field" style={{ maxWidth: 320, marginBottom: 8 }}>
+                Keep run logs for
+                <select value={logRetention} onChange={(e) => void changeLogRetention(e.target.value as LogRetentionId)}>
+                  {LOG_RETENTION_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>{preset.label}</option>
+                  ))}
+                </select>
+              </label>
+              <p className="hint" style={{ margin: '0 0 16px' }}>
+                Old run logs are removed when FileShuttle starts and once a day at midnight while it is running. A
+                history entry is written each time logs are purged. Choose &quot;Never delete&quot; to keep everything.
+              </p>
+              <hr className="divider" />
+              <div className="setting-row" style={{ paddingTop: 0 }}>
+                <div>
+                  <div className="setting-label">Purge all logs</div>
+                  <div className="hint">Permanently deletes every run from History. This can&apos;t be undone.</div>
+                </div>
+                <button className="outline danger" disabled={purging} onClick={() => setConfirmPurge(true)}>
+                  <Icon name="trash" size={16} />
+                  Purge now
+                </button>
+              </div>
+            </section>
+          )}
+
+          {tab === 'machines' && (
+            <>
+              {!web && (
+                <>
+                  <section className="panel">
+                    <RemoteAccessSection />
+                  </section>
+                  <section className="panel">
+                    <HubLinkSection />
+                  </section>
+                </>
+              )}
+              <section className="panel">
+                <MachinesSection />
+              </section>
+            </>
+          )}
+
+          {tab === 'about' && (
+            <>
+              {!web && (
+                <section className="panel">
+                  <h2>Database location</h2>
+                  <p className="hint" style={{ margin: '0 0 8px' }}>
+                    {isDefaultDb ? 'Using the default location.' : 'Using a custom location.'}
+                  </p>
+                  <p className="mono-box">{dbPath}</p>
+                  <div className="button-row">
+                    <button className="outline" onClick={() => void useExistingDb()}>Use existing file…</button>
+                    <button className="outline" onClick={() => void moveDb()}>Move to…</button>
+                    {!isDefaultDb && <button className="outline" onClick={resetDb}>Reset to default</button>}
+                  </div>
+                </section>
+              )}
+              <section className="panel">
+                <h2>{web ? 'Version' : 'Updates'}</h2>
+                <p className="hint" style={{ margin: '0 0 12px' }}>FileShuttle {version}</p>
+                {!web && <button className="outline" onClick={() => void checkUpdate()}>Check for updates</button>}
+                {updateStatus && <p className="muted">{updateStatus}</p>}
+              </section>
+            </>
+          )}
+        </div>
       </div>
-      <p className="muted">
-        When a mapping is set to overwrite existing files, the file being replaced is moved to the
-        Recycle Bin first so it can be recovered. Network shares and some removable drives have no
-        Recycle Bin; on those, files can&apos;t be replaced while this is on. Turn it off to overwrite
-        without keeping a copy.
-      </p>
-
-      <h3 style={{ fontSize: 14, marginBottom: 4 }}>Unzip limits</h3>
-      <p className="muted" style={{ marginTop: 0 }}>
-        An archive that has more entries than this, or would expand to more than this much data, is
-        not extracted (it is left where it is and reported). This protects against &quot;zip bombs&quot;
-        that fill the disk.
-      </p>
-      <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 8 }}>
-        <label className="field">
-          Max entries per archive
-          <input type="number" min={1} value={unzipEntries} onChange={(e) => setUnzipEntries(e.target.value)} />
-        </label>
-        <label className="field">
-          Max size per archive (GB)
-          <input type="number" min={0.1} step={0.5} value={unzipGB} onChange={(e) => setUnzipGB(e.target.value)} />
-        </label>
-        <button className="outline" onClick={() => void saveUnzipLimits()}>Save Limits</button>
-      </div>
-      {unzipError && <p className="error-text">{unzipError}</p>}
-
-      <hr className="divider" />
-
-      <h2 style={{ fontSize: 16 }}>Appearance</h2>
-      <label className="field" style={{ marginBottom: 16 }}>
-        Theme
-        <select value={themeId} onChange={(e) => void setThemeId(e.target.value as FletThemeId)}>
-          {getThemeList().map((t) => (
-            <option key={t.id} value={t.id}>{t.label}</option>
-          ))}
-        </select>
-      </label>
-
-      <hr className="divider" />
-
-      <h2 style={{ fontSize: 16 }}>History Retention</h2>
-      <label className="field" style={{ marginBottom: 8 }}>
-        Keep run logs for
-        <select
-          value={logRetention}
-          onChange={(e) => void changeLogRetention(e.target.value as LogRetentionId)}
-        >
-          {LOG_RETENTION_PRESETS.map((preset) => (
-            <option key={preset.id} value={preset.id}>{preset.label}</option>
-          ))}
-        </select>
-      </label>
-      <p className="muted">
-        Old run logs are removed when FileShuttle starts and once a day at midnight
-        while it is running. A history entry is written each time logs are purged.
-        Choose &quot;Never delete&quot; to keep everything.
-      </p>
-      <button className="outline danger" disabled={purging} onClick={() => setConfirmPurge(true)}>
-        Purge All Logs Now
-      </button>
-
-      <hr className="divider" />
-
-      {!web && (
-        <>
-          <h2 style={{ fontSize: 16 }}>Database Location</h2>
-          <p className="muted" style={{ fontFamily: 'monospace', wordBreak: 'break-all' }}>{dbPath}</p>
-          {isDefaultDb && <p className="muted">Using default location.</p>}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-            <button className="outline" onClick={() => void useExistingDb()}>Use Existing Database File</button>
-            <button className="outline" onClick={() => void moveDb()}>Move Database To New Location</button>
-            <button className="outline" onClick={resetDb}>Reset to Default Location</button>
-          </div>
-
-          <hr className="divider" />
-
-          <h2 style={{ fontSize: 16 }}>Updates</h2>
-          <p className="muted">Version {version}</p>
-          <button className="outline" onClick={() => void checkUpdate()}>Check for Updates</button>
-          {updateStatus && <p className="muted">{updateStatus}</p>}
-
-          <hr className="divider" />
-
-          <RemoteAccessSection />
-
-          <hr className="divider" />
-
-          <HubLinkSection />
-        </>
-      )}
-
-      <hr className="divider" />
-
-      <MachinesSection />
 
       {confirmPurge && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Purge all run logs?</h3>
             <p>
-              This permanently deletes every job and mapping run from History.
+              This permanently deletes every job and step run from History.
               A single log entry will be kept recording that the purge happened.
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmPurge(false)}>Cancel</button>
-              <button className="primary" onClick={() => void purgeAllLogs()}>Purge All</button>
+              <button className="primary danger-fill" onClick={() => void purgeAllLogs()}>Purge all</button>
             </div>
           </div>
         </div>
@@ -295,7 +334,7 @@ export default function Settings() {
 
       {confirmRelocate && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Restart required</h3>
             <p style={{ whiteSpace: 'pre-wrap' }}>{confirmRelocate.message}</p>
             <div className="dialog-actions">
@@ -306,9 +345,7 @@ export default function Settings() {
         </div>
       )}
 
-      {snackbar && (
-        <div className="snackbar" onClick={() => setSnackbar('')}>{snackbar}</div>
-      )}
+      <Snackbar message={snackbar} onDone={() => setSnackbar('')} />
     </div>
   );
 }

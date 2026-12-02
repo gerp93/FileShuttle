@@ -1,47 +1,66 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { MAX_DAILY_TIMES, validateJobInput } from '../../shared/schedule';
-import { CreateJobInput, CreateMappingInput, JobMappingInput, StepPreview, WorkerInfo } from '../../shared/types';
+import { cleanFolderInput } from '../../shared/pathSafety';
+import { CreateJobInput, CreateMappingInput, JobMappingInput, ScheduleType, StepPreview, WorkerInfo } from '../../shared/types';
+import Icon from '../components/Icon';
 import MappingFields, {
   draftFromRecord,
-  draftSummary,
   draftToInput,
   duplicateDraft,
   emptyDraft,
   type MappingDraft,
 } from '../components/MappingFields';
+import PathText from '../components/PathText';
 import PreviewDialog from '../components/PreviewDialog';
+import { Drawer, OverflowMenu, Segmented, Switch } from '../components/ui';
+import { ACTION_VERBS } from '../utils/format';
 import { errorMessage } from '../utils/errors';
 
-const SCHEDULE_TYPES = [
-  ['manual', 'Manual only'],
-  ['interval', 'Every N minutes'],
-  ['daily_at', 'Daily at a specific time'],
-  ['watch', 'Watch folder for new files'],
-] as const;
+const SCHEDULE_TYPES: ReadonlyArray<readonly [ScheduleType, string]> = [
+  ['manual', 'Manually'],
+  ['interval', 'On a timer'],
+  ['daily_at', 'Daily'],
+  ['watch', 'When files arrive'],
+];
 
-export default function JobEditor() {
+/** Everything the form edits, minus the React keys, to tell whether anything changed. */
+function snapshot(state: unknown, drafts: MappingDraft[]): string {
+  return JSON.stringify([state, drafts.map(({ key: _key, ...rest }) => rest)]);
+}
+
+/** A fresh form for each job (and for a new one), so moving between them never carries one job's edits into another. */
+export default function JobEditorPage() {
+  const { id } = useParams();
+  return <JobEditor key={id ?? 'new'} />;
+}
+
+function JobEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
   const isNew = !id;
   const jobId = id ? parseInt(id, 10) : null;
 
+  const [loaded, setLoaded] = useState(isNew);
   const [name, setName] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [catchUp, setCatchUp] = useState(false);
-  const [scheduleType, setScheduleType] = useState<'manual' | 'interval' | 'daily_at' | 'watch'>('manual');
+  const [scheduleType, setScheduleType] = useState<ScheduleType>('manual');
   const [intervalMinutes, setIntervalMinutes] = useState('30');
   const [dailyTimes, setDailyTimes] = useState<string[]>(['09:00']);
-  const [drafts, setDrafts] = useState<MappingDraft[]>(() => (id ? [] : [emptyDraft()]));
-  // The rows shown open. A new job's first mapping starts open; saved ones start folded.
-  const [open, setOpen] = useState<Set<string>>(() => new Set(drafts.map((d) => d.key)));
+  const [drafts, setDrafts] = useState<MappingDraft[]>([]);
+  // The one step open in the side panel (or full-screen sheet on a phone), by draft key.
+  const [editing, setEditing] = useState<string | null>(null);
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
   const [workerId, setWorkerId] = useState<string | null>(null);
   const [savedWorkerId, setSavedWorkerId] = useState<string | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ text: string; key?: string } | null>(null);
   const [preview, setPreview] = useState<{ title: string; step: StepPreview } | null>(null);
   const [previewing, setPreviewing] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [baseline, setBaseline] = useState<string | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<number | null>(null);
 
   useEffect(() => {
     void window.fileshuttleAPI.workers.list().then(
@@ -64,33 +83,43 @@ export default function JobEditor() {
         setWorkerId(record.workerId);
         setSavedWorkerId(record.workerId);
         setDrafts(record.steps.map(draftFromRecord));
-        setOpen(new Set());
+        setLoaded(true);
       });
     }
   }, [jobId]);
 
+  const formState = { name, enabled, catchUp, scheduleType, intervalMinutes, dailyTimes, workerId };
+  const current = snapshot(formState, drafts);
+  // Taken once the form holds what was loaded, so later edits can be told apart.
+  useEffect(() => {
+    if (loaded && baseline === null) setBaseline(current);
+  }, [loaded, baseline, current]);
+  const dirty = baseline !== null && baseline !== current;
+
   const selected = workers.find((w) => w.id === workerId) ?? null;
   const machineName = (wid: string | null) => workers.find((w) => w.id === wid)?.name ?? '';
+  const editingIndex = drafts.findIndex((d) => d.key === editing);
+  const editingDraft = editingIndex >= 0 ? drafts[editingIndex] : null;
 
-  const update = (key: string, draft: MappingDraft) => setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
-  const toggle = (key: string) =>
-    setOpen((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  const addMapping = () => {
+  const update = (key: string, draft: MappingDraft) => {
+    setDrafts((list) => list.map((d) => (d.key === key ? draft : d)));
+    if (error?.key === key) setError(null);
+  };
+  const addStep = () => {
     const draft = emptyDraft();
     setDrafts((list) => [...list, draft]);
-    setOpen((current) => new Set(current).add(draft.key));
+    setEditing(draft.key);
   };
   const duplicate = (index: number) => {
     const copy = duplicateDraft(drafts[index]);
     setDrafts((list) => [...list.slice(0, index + 1), copy, ...list.slice(index + 1)]);
-    setOpen((current) => new Set(current).add(copy.key));
+    setEditing(copy.key);
   };
-  const remove = (index: number) => setDrafts((list) => list.filter((_, i) => i !== index));
+  const remove = (index: number) => {
+    if (drafts[index]?.key === editing) setEditing(null);
+    setDrafts((list) => list.filter((_, i) => i !== index));
+    setConfirmRemove(null);
+  };
   const move = (index: number, delta: number) => {
     const target = index + delta;
     if (target < 0 || target >= drafts.length) return;
@@ -98,10 +127,11 @@ export default function JobEditor() {
     [next[index], next[target]] = [next[target], next[index]];
     setDrafts(next);
   };
+  const setStepEnabled = (index: number, on: boolean) => update(drafts[index].key, { ...drafts[index], enabled: on });
 
   const label = (index: number) => {
     const n = drafts[index].name.trim();
-    return `Mapping ${index + 1}${n ? ` (${n})` : ''}`;
+    return `Step ${index + 1}${n ? ` (${n})` : ''}`;
   };
 
   /** Folder problems that could never work (a file, a malformed path). A folder that merely isn't there only warns. */
@@ -115,14 +145,18 @@ export default function JobEditor() {
     return null;
   };
 
+  const stepError = (index: number, text: string) => {
+    setError({ text: `${label(index)}: ${text}`, key: drafts[index].key });
+    setEditing(drafts[index].key);
+  };
+
   const buildInput = async (): Promise<CreateJobInput | null> => {
     const intervalText = intervalMinutes.trim();
     const mappings: JobMappingInput[] = [];
     for (let i = 0; i < drafts.length; i += 1) {
       const built = draftToInput(drafts[i], workerId);
       if ('error' in built) {
-        setOpen((current) => new Set(current).add(drafts[i].key));
-        setError(`${label(i)}: ${built.error}`);
+        stepError(i, built.error);
         return null;
       }
       mappings.push({ ...built.input, id: drafts[i].id });
@@ -141,18 +175,17 @@ export default function JobEditor() {
     };
     const problem = validateJobInput(input);
     if (problem) {
-      setError(problem);
+      setError({ text: problem });
       return null;
     }
     for (let i = 0; i < mappings.length; i += 1) {
       const folderProblem = await hardFolderProblem(mappings[i]);
       if (folderProblem) {
-        setOpen((current) => new Set(current).add(drafts[i].key));
-        setError(`${label(i)}: ${folderProblem}`);
+        stepError(i, folderProblem);
         return null;
       }
     }
-    setError('');
+    setError(null);
     return input;
   };
 
@@ -165,31 +198,33 @@ export default function JobEditor() {
       else await window.fileshuttleAPI.jobs.update(jobId!, input);
       navigate('/');
     } catch (err) {
-      setError(errorMessage(err));
+      setError({ text: errorMessage(err) });
     } finally {
       setSaving(false);
     }
   };
 
-  // Previews one mapping as it stands in the form -- no need to save first.
+  const leave = () => (dirty ? setConfirmLeave(true) : navigate('/'));
+
+  // Previews one step as it stands in the form -- no need to save first.
   const openPreview = async (index: number) => {
     const draft = drafts[index];
     const built = draftToInput(draft, workerId);
     if ('error' in built) {
-      setError(`${label(index)}: ${built.error}`);
+      stepError(index, built.error);
       return;
     }
     const folderProblem = await hardFolderProblem(built.input);
     if (folderProblem) {
-      setError(`${label(index)}: ${folderProblem}`);
+      stepError(index, folderProblem);
       return;
     }
     setPreviewing(draft.key);
     try {
-      setPreview({ title: `Preview: ${draft.name.trim() || 'this mapping'}`, step: await window.fileshuttleAPI.mappings.previewInput(built.input) });
-      setError('');
+      setPreview({ title: `Preview: ${draft.name.trim() || 'this step'}`, step: await window.fileshuttleAPI.mappings.previewInput(built.input) });
+      setError(null);
     } catch (err) {
-      setError(errorMessage(err));
+      setError({ text: errorMessage(err), key: draft.key });
     } finally {
       setPreviewing(null);
     }
@@ -197,182 +232,314 @@ export default function JobEditor() {
 
   const severalMachines = workers.length > 1;
   const moving = !isNew && savedWorkerId !== null && workerId !== savedWorkerId;
+  const title = isNew ? 'New job' : name.trim() || 'Edit job';
+  const drawerError = error && error.key && error.key === editing ? error.text : null;
+  const pageError = error && !(error.key && error.key === editing) ? error.text : null;
+  const removeTarget = confirmRemove !== null ? drafts[confirmRemove] : null;
 
   return (
-    <div>
-      <h1 className="page-title">{isNew ? 'New Job' : 'Edit Job'}</h1>
+    <div className="page editor">
+      <button type="button" className="text back-link" onClick={leave}>
+        <Icon name="back" size={16} />
+        Jobs
+      </button>
+      <h1 className="page-title">{title}</h1>
 
-      <label className="field" style={{ marginBottom: 12 }}>
-        Job name
-        <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
-      </label>
-
-      {severalMachines && (
-        <label className="field" style={{ marginBottom: 12 }}>
-          Machine (the computer that runs this job, and whose folders its mappings use)
-          <select value={workerId ?? ''} onChange={(e) => setWorkerId(e.target.value)}>
-            {workers.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-                {w.kind === 'remote' && !w.online ? ' (offline)' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {moving && (
-        <p className="muted" style={{ marginBottom: 12 }}>
-          Saving moves this job and all of its mappings from {machineName(savedWorkerId)} to {machineName(workerId)}.
-          Check that the folders below exist on {machineName(workerId)}.
-        </p>
-      )}
-
-      <div className="switch-row" style={{ marginBottom: 12 }}>
-        <input type="checkbox" id="job-enabled" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        <label htmlFor="job-enabled">Enabled</label>
-      </div>
-
-      <label className="field" style={{ marginBottom: 12 }}>
-        Schedule
-        <select value={scheduleType} onChange={(e) => setScheduleType(e.target.value as typeof scheduleType)}>
-          {SCHEDULE_TYPES.map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-      </label>
-
-      {scheduleType === 'interval' && (
-        <label className="field" style={{ marginBottom: 12 }}>
-          Interval (minutes)
-          <input type="number" value={intervalMinutes} onChange={(e) => setIntervalMinutes(e.target.value)} />
-        </label>
-      )}
-
-      {scheduleType === 'daily_at' && (
-        <div style={{ marginBottom: 12 }}>
-          <div className="muted" style={{ marginBottom: 4 }}>Times (HH:MM, 24-hour)</div>
-          {dailyTimes.map((time, i) => (
-            <div key={i} className="filter-row" style={{ alignItems: 'center' }}>
-              <input
-                type="text"
-                aria-label={`Run time ${i + 1}`}
-                value={time}
-                onChange={(e) => setDailyTimes(dailyTimes.map((t, j) => (j === i ? e.target.value : t)))}
-              />
-              <button
-                className="text danger"
-                title="Remove this time"
-                disabled={dailyTimes.length === 1}
-                onClick={() => setDailyTimes(dailyTimes.filter((_, j) => j !== i))}
-              >
-                ✕
-              </button>
+      <section className="panel editor-section" aria-labelledby="basics-title">
+        <h2 id="basics-title" className="section-title">Basics</h2>
+        <div className="stack">
+          <label className="field">
+            Job name
+            <input
+              type="text"
+              value={name}
+              placeholder="e.g. Tidy Downloads"
+              autoFocus={isNew}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          {severalMachines && (
+            <label className="field">
+              Runs on
+              <select value={workerId ?? ''} onChange={(e) => setWorkerId(e.target.value)}>
+                {workers.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                    {w.kind === 'remote' && !w.online ? ' (offline)' : ''}
+                  </option>
+                ))}
+              </select>
+              <span className="field-hint" style={{ fontWeight: 400 }}>The computer that runs this job, and whose folders its steps use.</span>
+            </label>
+          )}
+          {moving && (
+            <div className="notice">
+              <Icon name="machine" size={16} />
+              <p>
+                Saving moves this job from {machineName(savedWorkerId)} to {machineName(workerId)}. Check that the folders
+                below exist on {machineName(workerId)}.
+              </p>
             </div>
-          ))}
-          <button
-            className="text"
-            disabled={dailyTimes.length >= MAX_DAILY_TIMES}
-            onClick={() => setDailyTimes([...dailyTimes, ''])}
-          >
-            Add time
-          </button>
+          )}
+          <Switch
+            checked={enabled}
+            onChange={setEnabled}
+            label="Job is on"
+            hint={enabled ? 'It runs on its schedule.' : 'It only runs when you press Run now.'}
+          />
         </div>
-      )}
+      </section>
 
-      {scheduleType === 'watch' && (
-        <p className="muted" style={{ marginBottom: 12 }}>
-          Runs the whole job (every mapping, in order) a moment after a new file or folder
-          shows up in the source folder of any mapping below. It does not process only the new
-          file. The OS notifies FileShuttle directly — there is no polling, so this has
-          effectively no ongoing performance cost. Folders the job itself writes into are not
-          watched, so its own output can&apos;t trigger it again.
-        </p>
-      )}
+      <section className="panel editor-section" aria-labelledby="schedule-title">
+        <h2 id="schedule-title" className="section-title">When it runs</h2>
+        <div className="stack">
+          <Segmented label="Schedule" value={scheduleType} options={SCHEDULE_TYPES} onChange={setScheduleType} />
 
-      {scheduleType !== 'manual' && (
-        <div style={{ marginBottom: 12 }}>
-          <div className="switch-row">
-            <input type="checkbox" id="job-catchup" checked={catchUp} onChange={(e) => setCatchUp(e.target.checked)} />
-            <label htmlFor="job-catchup">Catch up if FileShuttle wasn&apos;t running</label>
-          </div>
-          <p className="muted" style={{ margin: '4px 0 0' }}>
-            {scheduleType === 'watch'
-              ? 'When FileShuttle starts or the PC wakes, run once to pick up files that arrived in the meantime.'
-              : 'If the app was closed or the PC was asleep when this was due, run once as soon as FileShuttle starts or the PC wakes.'}{' '}
-            Schedules only fire while FileShuttle is running.
-          </p>
-        </div>
-      )}
+          {scheduleType === 'manual' && (
+            <p className="hint" style={{ margin: 0 }}>Only when you press Run now.</p>
+          )}
 
-      <hr className="divider" />
-
-      <div className="page-header">
-        <span>Mappings (run in this order)</span>
-        <button className="text" onClick={addMapping}>Add mapping</button>
-      </div>
-
-      {!drafts.length && <p className="muted">No mappings yet. Add one: a job runs its mappings in order.</p>}
-
-      {drafts.map((draft, i) => {
-        const isOpen = open.has(draft.key);
-        return (
-          <div key={draft.key} className="card" style={{ marginBottom: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button
-                className="text"
-                onClick={() => toggle(draft.key)}
-                style={{ padding: 0 }}
-                aria-expanded={isOpen}
-                title={isOpen ? 'Fold' : 'Edit this mapping'}
-              >
-                {isOpen ? '▲' : '▼'}
-              </button>
-              <span className="muted" style={{ width: 24 }}>{i + 1}.</span>
-              <div className="grow" style={{ minWidth: 0, cursor: 'pointer' }} onClick={() => toggle(draft.key)}>
-                <div>
-                  {draft.name.trim() || 'New mapping'}
-                  {!draft.enabled && <span className="muted"> (off, skipped)</span>}
-                </div>
-                {!isOpen && <div className="muted" style={{ overflowWrap: 'anywhere' }}>{draftSummary(draft)}</div>}
-              </div>
-              <button className="text" onClick={() => move(i, -1)} disabled={i === 0} title="Move up">↑</button>
-              <button className="text" onClick={() => move(i, 1)} disabled={i === drafts.length - 1} title="Move down">↓</button>
-              <button className="text" onClick={() => duplicate(i)} title="Duplicate this mapping">⧉</button>
-              <button className="text danger" onClick={() => remove(i)} title="Remove this mapping from the job">✕</button>
-            </div>
-            {isOpen && (
-              <div style={{ marginTop: 12 }}>
-                <MappingFields
-                  draft={draft}
-                  onChange={(next) => update(draft.key, next)}
-                  workerId={workerId}
-                  remote={selected?.kind === 'remote'}
+          {scheduleType === 'interval' && (
+            <label className="field" style={{ maxWidth: 220 }}>
+              Every
+              <span className="field-row" style={{ alignItems: 'center', fontWeight: 400 }}>
+                <input
+                  type="number"
+                  min={1}
+                  inputMode="numeric"
+                  value={intervalMinutes}
+                  style={{ width: 110 }}
+                  onChange={(e) => setIntervalMinutes(e.target.value)}
                 />
-                <button className="outline" onClick={() => void openPreview(i)} disabled={previewing !== null}>
-                  {previewing === draft.key ? 'Checking...' : 'Preview this mapping'}
+                <span style={{ color: 'var(--color-text)' }}>minutes</span>
+              </span>
+            </label>
+          )}
+
+          {scheduleType === 'daily_at' && (
+            <div>
+              <div className="field-hint" style={{ margin: '0 0 6px', fontWeight: 600, fontSize: 13 }}>At</div>
+              <div className="time-chips">
+                {dailyTimes.map((time, i) => (
+                  <span key={i} className="time-chip">
+                    <input
+                      type="time"
+                      aria-label={`Run time ${i + 1}`}
+                      value={time}
+                      onChange={(e) => setDailyTimes(dailyTimes.map((t, j) => (j === i ? e.target.value : t)))}
+                    />
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title="Remove this time"
+                      aria-label={`Remove ${time || 'this time'}`}
+                      disabled={dailyTimes.length === 1}
+                      onClick={() => setDailyTimes(dailyTimes.filter((_, j) => j !== i))}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  className="text"
+                  disabled={dailyTimes.length >= MAX_DAILY_TIMES}
+                  onClick={() => setDailyTimes([...dailyTimes, '12:00'])}
+                >
+                  <Icon name="plus" size={14} />
+                  Add time
                 </button>
               </div>
-            )}
-          </div>
-        );
-      })}
+            </div>
+          )}
 
-      <p className="muted" style={{ marginTop: 8 }}>
-        Each mapping belongs to this job only. Removing one here deletes it when you save; its past runs stay in History.
-      </p>
+          {scheduleType === 'watch' && (
+            <p className="hint" style={{ margin: 0 }}>
+              Runs the whole job a moment after a new file or folder shows up in any step&apos;s source folder. It uses
+              the operating system&apos;s notifications, so there is no polling and no ongoing cost. Folders the job
+              writes into aren&apos;t watched, so its own output can&apos;t set it off again.
+            </p>
+          )}
 
-      <hr className="divider" />
+          {scheduleType !== 'manual' && (
+            <Switch
+              checked={catchUp}
+              onChange={setCatchUp}
+              label="Catch up on missed runs"
+              hint={
+                scheduleType === 'watch'
+                  ? 'When FileShuttle starts or the PC wakes, run once to pick up files that arrived in the meantime.'
+                  : 'If FileShuttle was closed or the PC was asleep when this was due, run once when it starts or wakes.'
+              }
+            />
+          )}
+        </div>
+      </section>
 
-      {error && <p className="error-text">{error}</p>}
+      <section className="panel editor-section" aria-labelledby="steps-title">
+        <div className="section-head">
+          <h2 id="steps-title" className="section-title">Steps</h2>
+          {drafts.length > 1 && <span className="muted">Run top to bottom</span>}
+        </div>
 
-      <div style={{ display: 'flex', gap: 8 }}>
-        <button className="primary" onClick={() => void save()} disabled={saving}>
-          {saving ? 'Saving...' : 'Save'}
+        {loaded && !drafts.length && (
+          <p className="hint" style={{ margin: '0 0 4px' }}>
+            A step takes files from one folder and moves, copies, zips, unzips or deletes them. Add as many as you need;
+            they run in order.
+          </p>
+        )}
+
+        <ol className="step-list">
+          {drafts.map((draft, i) => {
+            const source = cleanFolderInput(draft.sourcePath);
+            const dest = cleanFolderInput(draft.destPath);
+            return (
+              <li
+                key={draft.key}
+                className={`step-row${draft.enabled ? '' : ' is-off'}${error?.key === draft.key ? ' has-error' : ''}`}
+              >
+                {drafts.length > 1 && (
+                  <div className="step-order">
+                    <button type="button" className="icon-button" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move ${label(i)} up`} title="Move up">
+                      <Icon name="up" size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      onClick={() => move(i, 1)}
+                      disabled={i === drafts.length - 1}
+                      aria-label={`Move ${label(i)} down`}
+                      title="Move down"
+                    >
+                      <Icon name="down" size={16} />
+                    </button>
+                  </div>
+                )}
+                <button type="button" className="step-open" onClick={() => setEditing(draft.key)} title="Edit this step">
+                  <span className="step-badge">{i + 1}</span>
+                  <span className="step-name">
+                    <span>{draft.name.trim() || 'Untitled step'}</span>
+                    {!draft.enabled && <span className="badge subtle">Off</span>}
+                  </span>
+                  <span className="route">
+                    <span className={`action-pill ${draft.actionType}`}>{ACTION_VERBS[draft.actionType]}</span>
+                    <PathText path={source} empty="No folder yet" />
+                    {draft.actionType !== 'delete' && (
+                      <>
+                        <Icon name="arrow" size={13} />
+                        <PathText path={dest} empty="No destination yet" />
+                      </>
+                    )}
+                  </span>
+                </button>
+                <OverflowMenu
+                  label={`Actions for ${label(i)}`}
+                  items={[
+                    { label: 'Edit', icon: 'edit', onSelect: () => setEditing(draft.key) },
+                    { label: 'Preview', icon: 'eye', onSelect: () => void openPreview(i) },
+                    { label: 'Duplicate', icon: 'copy', onSelect: () => duplicate(i) },
+                    {
+                      label: draft.enabled ? 'Turn off' : 'Turn on',
+                      icon: 'stop',
+                      onSelect: () => setStepEnabled(i, !draft.enabled),
+                    },
+                    { label: 'Remove', icon: 'trash', danger: true, onSelect: () => setConfirmRemove(i) },
+                  ]}
+                />
+              </li>
+            );
+          })}
+        </ol>
+
+        <button type="button" className="outline add-step" onClick={addStep}>
+          <Icon name="plus" size={16} />
+          {drafts.length ? 'Add step' : 'Add the first step'}
         </button>
-        <button className="outline" onClick={() => navigate('/')}>Cancel</button>
+      </section>
+
+      <div className="editor-pad" />
+      <div className="save-bar">
+        <div className="save-bar-inner">
+          {pageError ? (
+            <p className="error-text" role="alert">{pageError}</p>
+          ) : (
+            <span className="spacer muted">{dirty ? 'Unsaved changes' : ''}</span>
+          )}
+          <button className="outline" onClick={leave}>Cancel</button>
+          <button className="primary" onClick={() => void save()} disabled={saving}>
+            {saving ? 'Saving…' : isNew ? 'Create job' : 'Save'}
+          </button>
+        </div>
       </div>
 
+      {editingDraft && (
+        <Drawer
+          title={editingDraft.name.trim() || `Step ${editingIndex + 1}`}
+          subtitle={`Step ${editingIndex + 1} of ${drafts.length}`}
+          onClose={() => setEditing(null)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="outline"
+                onClick={() => void openPreview(editingIndex)}
+                disabled={previewing !== null}
+                title="See which files this step would touch, without changing anything"
+              >
+                <Icon name="eye" size={16} />
+                {previewing === editingDraft.key ? 'Checking…' : 'Preview'}
+              </button>
+              <span className="spacer" />
+              <button type="button" className="primary" onClick={() => setEditing(null)}>Done</button>
+            </>
+          }
+        >
+          {drawerError && (
+            <div className="notice error" role="alert">
+              <Icon name="alert" size={16} />
+              <p>{drawerError}</p>
+            </div>
+          )}
+          <MappingFields
+            draft={editingDraft}
+            onChange={(next) => update(editingDraft.key, next)}
+            workerId={workerId}
+            remote={selected?.kind === 'remote'}
+          />
+          <button type="button" className="text danger" style={{ marginTop: 8 }} onClick={() => setConfirmRemove(editingIndex)}>
+            <Icon name="trash" size={16} />
+            Remove this step
+          </button>
+        </Drawer>
+      )}
+
       {preview && <PreviewDialog title={preview.title} steps={[preview.step]} onClose={() => setPreview(null)} />}
+
+      {removeTarget && confirmRemove !== null && (
+        <div className="dialog-overlay">
+          <div className="dialog" role="dialog" aria-modal="true">
+            <h3>Remove {label(confirmRemove)}?</h3>
+            <p>It is deleted when you save the job. Its past runs stay in History.</p>
+            <div className="dialog-actions">
+              <button className="outline" onClick={() => setConfirmRemove(null)}>Cancel</button>
+              <button className="primary danger-fill" onClick={() => remove(confirmRemove)}>Remove step</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmLeave && (
+        <div className="dialog-overlay">
+          <div className="dialog" role="dialog" aria-modal="true">
+            <h3>Discard your changes?</h3>
+            <p>You have changes to this job that haven&apos;t been saved.</p>
+            <div className="dialog-actions">
+              <button className="outline" onClick={() => setConfirmLeave(false)}>Keep editing</button>
+              <button className="primary danger-fill" onClick={() => navigate('/')}>Discard</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

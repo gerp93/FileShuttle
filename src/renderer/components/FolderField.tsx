@@ -3,6 +3,7 @@ import { cleanFolderInput } from '../../shared/pathSafety';
 import type { FolderCheck, FolderRole } from '../../shared/types';
 import { isWebMode } from '../utils/platform';
 import FolderBrowserDialog from './FolderBrowserDialog';
+import Icon from './Icon';
 
 interface Props {
   label: string;
@@ -58,14 +59,15 @@ export default function FolderField({ label, value, role, browseTitle, onChange,
   const problem = check !== null && check.status !== 'ok' && check.status !== 'will_create';
 
   return (
-    <div style={{ marginBottom: 12 }}>
-      <div className="field-row">
+    <div style={{ marginBottom: 14 }}>
+      <div className="field-row folder-row">
         <label className="field grow">
           {label}
           <input
             type="text"
             value={value}
             spellCheck={false}
+            placeholder={role === 'source' ? 'Paste or browse to a folder' : 'Where files should go'}
             aria-invalid={problem || undefined}
             onChange={(e) => onChange(e.target.value)}
             onBlur={() => {
@@ -74,7 +76,10 @@ export default function FolderField({ label, value, role, browseTitle, onChange,
             }}
           />
         </label>
-        <button className="outline" onClick={() => void browse()}>Browse</button>
+        <button type="button" className="outline" aria-label={browseTitle} title={browseTitle} onClick={() => void browse()}>
+          <Icon name="folder" size={16} />
+          <span className="browse-label">Browse</span>
+        </button>
       </div>
       {browsing && (
         <FolderBrowserDialog
@@ -89,7 +94,7 @@ export default function FolderField({ label, value, role, browseTitle, onChange,
         />
       )}
       {check?.message && (
-        <p className={problem ? 'error-text' : 'muted'} style={{ margin: '4px 0 0' }}>{check.message}</p>
+        <p className={problem ? 'error-text' : 'field-hint'} style={{ margin: '4px 0 0' }}>{check.message}</p>
       )}
     </div>
   );
