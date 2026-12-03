@@ -1,0 +1,36 @@
+# Deploys the File Shuttle hub/server (the fileshuttle-server .deb) to the Holocron, the house server, through its one self-hosted
+# GitHub runner. Design, security rules and inputs: KVG_Standards' holocron-deploy.md. The box's own allowlists (Holocron repo,
+# etc/holocron/) decide that this package and this unit may be installed and restarted.
+#
+# Trigger: a successful push-triggered run of "Auto Release" on main. The deploy fetches the release's .deb from GitHub Releases, so
+# it must run AFTER the release exists: workflow_run fires once Auto Release has finished. (A `release:` or tag trigger would be
+# skipped by the reusable workflow's guard, and a tag pushed with GITHUB_TOKEN does not start workflows anyway.) Cut Release
+# (manual) never deploys. Never add pull_request, pull_request_target, tags or workflow_dispatch here.
+#
+# A deploy restarts the hub, which interrupts a File Shuttle job that is running at that moment. The hub's answer at
+# http://127.0.0.1:8765/ carries no version (its API needs a sign-in), so the health check is "HTTP 200 and the unit is active".
+
+name: Deploy to the Holocron
+
+on:
+  workflow_run:
+    workflows: ["Auto Release"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    uses: kvgenius/KVG_Standards/.github/workflows/deploy-holocron.yml@main
+    with:
+      app: fileshuttle-server
+      type: deb                    # tag left empty = the latest release
+      package: fileshuttle-server
+      service: fileshuttle-server.service
+      health_url: http://127.0.0.1:8765/
+    permissions:
+      contents: read
+      packages: read

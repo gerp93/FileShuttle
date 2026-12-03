@@ -166,6 +166,11 @@ fileshuttle-server worker         # run as a paired worker (see "Workers on othe
   the file fails, never deleted outright.
 - Removing the package keeps the data; purging deletes the database and settings
   (and the user), but not files still in the trash.
+- **Automatic deploys to the Holocron.** `.github/workflows/deploy-holocron.yml` installs each new release on the author's house server through its self-hosted
+  GitHub runner (the reusable `deploy-holocron.yml` of `kvgenius/KVG_Standards`, type `deb`). It runs after a successful push-triggered **Auto Release** on `main` (a
+  `workflow_run`, because the `.deb` exists only once the release has finished; a `release:` or tag trigger would be refused by the deploy's guard), restarts
+  `fileshuttle-server.service` and checks that `http://127.0.0.1:8765/` answers. **A deploy restarts the hub, so a job that is running at that moment is interrupted.**
+  Releases made by hand (Cut Release) do not deploy; install those with `apt install`. It only works with a runner on that box.
 
 ### Workers on other machines
 

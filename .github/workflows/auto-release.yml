@@ -32,7 +32,7 @@ jobs:
   release:
     needs: version
     if: ${{ needs.version.outputs.new_tag != '' }}
-    uses: gerp93/KVG_Standards/.github/workflows/release-electron.yml@main
+    uses: kvgenius/KVG_Standards/.github/workflows/release-electron.yml@main
     with:
       version: ${{ needs.version.outputs.new_tag }}
     permissions:
@@ -41,7 +41,7 @@ jobs:
   node-deb:
     needs: [version, release]
     if: ${{ needs.version.outputs.new_tag != '' }}
-    uses: gerp93/KVG_Standards/.github/workflows/release-node-deb.yml@main
+    uses: kvgenius/KVG_Standards/.github/workflows/release-node-deb.yml@main
     with:
       version: ${{ needs.version.outputs.new_tag }}
       package_name: fileshuttle-server
