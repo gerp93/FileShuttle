@@ -188,6 +188,41 @@ export class HubLink {
     return this.settingsPort().denyLocal(id);
   }
 
+  /**
+   * Asks the hub which version it runs, with this machine's own token (nothing else is sent). Null when it cannot be
+   * told: not paired, no token, the hub is unreachable, or the hub is older than this feature (404).
+   */
+  async fetchHubVersion(): Promise<string | null> {
+    const config = this.config();
+    if (!config.hubUrl || !config.workerId) return null;
+    const token = await this.tokens.load();
+    if (!token) return null;
+    let origin: string;
+    try {
+      origin = validateHubUrl(config.hubUrl);
+    } catch {
+      return null;
+    }
+    try {
+      const response = await (this.opts.fetchImpl ?? fetch)(`${origin}/api/workers/hub-info`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'x-worker-id': config.workerId },
+        redirect: 'error',
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) return null;
+      const body = (await response.json()) as { ok?: boolean; version?: unknown };
+      return body.ok && typeof body.version === 'string' && body.version.length <= 60 ? body.version : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** True while a job is running on this computer (an update waits for it to end). */
+  isBusy(): boolean {
+    return this.runtime?.isBusy() ?? false;
+  }
+
   /** Stops the worker (the pairing stays: `start()` brings it back). */
   stop(): void {
     this.transport?.stop();

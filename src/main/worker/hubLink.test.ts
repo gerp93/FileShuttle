@@ -12,6 +12,7 @@ import { runSettings } from '../settings/appSettings';
 import { HubLink } from './hubLink';
 import { createTokenStore } from './tokenStore';
 import { WORKER_OFFLINE_AFTER_MS } from '../../shared/workerProtocol';
+import { APP_VERSION } from '../../server/config';
 
 vi.mock('../startupLog', () => ({
   logStartupStep: () => undefined,
@@ -206,5 +207,31 @@ describe('the desktop app as a worker for a hub', () => {
 
   it('does not send anything when it is not connected', async () => {
     await expect(newLink().sendDefinitions({ mappings: [], jobs: [] })).rejects.toThrow(/not connected/);
+  });
+});
+
+describe('asking the hub which version it runs', () => {
+  it('is null until paired, then the hub version, and null again for an older hub or a refused token', async () => {
+    const link = newLink();
+    expect(await link.fetchHubVersion()).toBeNull();
+
+    const { code } = createPairingCode(hub!.db);
+    await link.connect({ hubUrl: hubUrl(), code, name: 'Test PC' });
+    expect(await link.fetchHubVersion()).toBe(APP_VERSION);
+
+    // An older hub has no such route: the worker learns nothing and so changes nothing.
+    const older = new HubLink({
+      dataDir: path.join(root, 'pc-link'),
+      appVersion: '0.0.0-test',
+      readRunSettings: () => runSettings.read(pc),
+      tokenStore: createTokenStore(path.join(root, 'pc-link')),
+      fetchImpl: (async () => new Response('not found', { status: 404 })) as typeof fetch,
+    });
+    expect(await older.fetchHubVersion()).toBeNull();
+
+    // Removed on the hub: the token no longer works.
+    const workerId = link.state().workerId!;
+    hub!.db.prepare('DELETE FROM workers WHERE id = ?').run(workerId);
+    expect(await link.fetchHubVersion()).toBeNull();
   });
 });

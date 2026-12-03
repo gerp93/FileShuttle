@@ -209,6 +209,11 @@ export class WorkerRuntime implements JobSource {
     this.send({ type: 'settingsReport', workerId: this.opts.workerId, settings });
   }
 
+  /** True while any job is queued or running. */
+  isBusy(): boolean {
+    return this.executor.isBusy();
+  }
+
   shutdown(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;

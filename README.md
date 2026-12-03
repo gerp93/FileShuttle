@@ -250,7 +250,7 @@ Settings (environment, then `worker.json` in the data folder; default
   folders that machine reported when the job is saved (the machine checks again at run
   time). Moving a job to another machine moves its mappings with it. Removing a machine revokes its token
   (history stays); it is refused while the machine still has mappings or jobs.
-- **Versions.** The Machines list says when a worker is older than the hub.
+- **Versions.** The Machines list says when a worker is older than the hub. A Windows desktop worker updates itself to the hub's version (see *The desktop app as a worker*).
 - With a Tailscale allowed-logins list on the hub, the worker machine's login must be
   on it.
 
@@ -274,6 +274,22 @@ The desktop app can be the worker too, so a hub on a house server runs the jobs 
    the jobs, they now exist in both places: switch off or delete one set).
 
 Closing the window keeps the worker running in the tray, like the app's own schedules.
+
+**It keeps itself on the hub's version (Windows installer build).** A connected Windows worker asks the hub which
+version it runs (`POST /api/workers/hub-info`, answered only to a paired machine's own token) a couple of minutes after
+it starts and every 15 minutes after. When the hub's version is a plain `X.Y.Z` **newer** than the worker's (compared
+as numbers: `0.0.10` is newer than `0.0.9`), the worker downloads
+`FileShuttle-Setup-<version>.exe` and `latest.yml` from `https://github.com/kvgenius/FileShuttle/releases/download/v<version>/`
+(the hub only names a version, never a URL), checks the installer's size and SHA-512 against `latest.yml` (the checksum
+the release publishes; no SHA-256 file is published), and only then runs it silently over the existing install and
+restarts. A missing or different checksum, name, version or size installs nothing and leaves the running worker as it is.
+It never downgrades, waits while a job is running, and after a failure waits 15 minutes, then 30, 60 … up to a day, and
+gives up on that hub version after 5 failures (a newer hub version starts fresh). If the installer ran but the app is
+still the old version at the next start, that counts as a failure too. The state is `updates\state.json` in the app's data
+folder; the installer is deleted once the new version runs. There is no automatic roll back: the old installer is not
+kept, so a bad release is fixed by releasing a newer one (the hub's version is what counts). A hub older than this
+feature has no `hub-info` route, so its workers are updated by hand once. The Linux `fileshuttle-server` worker is not
+covered (it is updated with the `.deb`).
 
 **Once this computer is connected, the app's window is the hub's page.** It opens the hub's own web page (the same page
 a phone or browser shows, and you sign in there), not this app's old Jobs, Mappings, History and Settings screens, and

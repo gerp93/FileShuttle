@@ -69,9 +69,10 @@ export async function startServer(
     hub,
     log: (message) => log(`workers: ${message}`),
     afterImport: () => hub.syncSchedules(),
+    getVersion: () => APP_VERSION,
   });
   const web = new RemoteServer({
-    workers: { pair: gateway.pair, accept: gateway.accept, importDefinitions: gateway.importDefinitions },
+    workers: { pair: gateway.pair, accept: gateway.accept, importDefinitions: gateway.importDefinitions, hubInfo: gateway.hubInfo },
     port: config.port,
     host: config.host,
     staticDir: config.webDir,

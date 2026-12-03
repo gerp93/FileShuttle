@@ -35,6 +35,8 @@ export interface GatewayOptions {
   silentAfterMs?: number;
   /** Called after an import changed what a worker should run (the hub sends it the new schedule). */
   afterImport?: () => void;
+  /** The version this hub runs, told to a paired worker so it can keep up (POST /api/workers/hub-info). */
+  getVersion?: () => string;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -121,6 +123,17 @@ export class WorkerGateway {
       if (err instanceof ImportError) return { status: 400, body: { ok: false, error: err.message } };
       throw err;
     }
+  };
+
+  /** POST /api/workers/hub-info: a paired machine asks which version this hub runs, so it can update itself to match. */
+  hubInfo = (workerId: string, token: string): { status: number; body: unknown } => {
+    // The same answer for an unknown machine, a removed one and a wrong token.
+    if (workerId.length > 100 || token.length > 200 || !verifyWorkerToken(this.opts.getDb(), workerId, token)) {
+      return { status: 401, body: { ok: false, error: NOT_ACCEPTED_MESSAGE } };
+    }
+    const version = this.opts.getVersion?.();
+    if (!version) return { status: 404, body: { ok: false, error: 'Not found.' } };
+    return { status: 200, body: { ok: true, version } };
   };
 
   /** A worker's WebSocket, just upgraded. */
