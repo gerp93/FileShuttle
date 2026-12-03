@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { FileOutcome, outcomeReasonLabel, StepPreview } from '../../shared/types';
+import Icon from './Icon';
 
 const VERB: Record<FileOutcome['outcome'], string> = {
   moved: 'MOVE',
@@ -53,29 +54,35 @@ function StepSection({ step, showName }: { step: StepPreview; showName: boolean 
     <section className="preview-step">
       {showName && (
         <h4 className="preview-step-title">
-          {step.mappingName} <span className="muted">· {step.actionType}</span>
+          {step.mappingName} <span className={`action-pill ${step.actionType}`}>{step.actionType}</span>
         </h4>
       )}
-      <p className={step.result.filesErrored ? 'error-text' : undefined} style={{ margin: '4px 0' }}>
-        {stepHeadline(step)}
-      </p>
+      <p className={`preview-headline${step.result.filesErrored ? ' error-text' : ''}`}>{stepHeadline(step)}</p>
       {step.overwriteCount > 0 && (
-        <p className="error-text" style={{ margin: '4px 0' }}>
-          ⚠ {plural(step.overwriteCount, 'file')} already at the destination would be replaced.
-        </p>
+        <div className="notice warn" style={{ margin: '6px 0' }}>
+          <Icon name="alert" size={16} />
+          <p>{plural(step.overwriteCount, 'file')} already at the destination would be replaced.</p>
+        </div>
       )}
 
-      {rows.slice(0, visible).map((file, i) => {
-        const reason = outcomeReasonLabel(file.reason);
-        return (
-          <div key={i} className={`run-detail${file.outcome === 'error' ? ' preview-error' : ''}`}>
-            {VERB[file.outcome].padEnd(8)} {file.sourcePath}
-            {file.destPath ? `  →  ${file.destPath}` : ''}
-            {reason ? `  (${reason})` : ''}
-            {file.outcome === 'error' && file.reason ? `  ${file.reason}` : ''}
-          </div>
-        );
-      })}
+      {rows.length > 0 && (
+        <div className="file-list">
+          {rows.slice(0, visible).map((file, i) => {
+            const failed = file.outcome === 'error';
+            const reason = outcomeReasonLabel(file.reason);
+            return (
+              <div key={i} className={`file-row${failed ? ' preview-error' : ''}`}>
+                <span className={`outcome${failed ? ' error' : ''}`}>{VERB[file.outcome]}</span>
+                <div className="paths">
+                  <div>{file.sourcePath}</div>
+                  {file.destPath && <div className="to">→ {file.destPath}</div>}
+                  {reason && <div className={`reason${failed ? ' error' : ''}`}>{reason}</div>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {rows.length > visible && (
         <button className="text" onClick={() => setVisible(visible + PAGE * 2)}>
@@ -108,7 +115,7 @@ export default function PreviewDialog({ title, steps, note, onClose, onRun, runL
 
   return (
     <div className="dialog-overlay">
-      <div className="dialog dialog-wide">
+      <div className="dialog dialog-wide" role="dialog" aria-modal="true">
         <h3>{title}</h3>
         <p className="muted" style={{ marginTop: 0 }}>
           Preview only — nothing has been changed.

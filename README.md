@@ -70,7 +70,7 @@ come from there rather than being reinvented locally.
 FileShuttle can serve its full UI to your phone's browser over your private
 [Tailscale](https://tailscale.com) network. It is **off by default**.
 
-1. On the PC, open **Settings → Machines & remote → Remote access**, set a password (8+ characters)
+1. On the PC, open **Settings → Phone access**, set a password (8+ characters)
    and switch on **Allow access from my phone**. FileShuttle then listens on
    `127.0.0.1:8765` only (the port is configurable); nothing else on the network
    can reach it directly.
@@ -93,7 +93,7 @@ FileShuttle can serve its full UI to your phone's browser over your private
 What you get: jobs and their steps, history, undo and settings, with live progress. Folders are
 picked with an in-page folder browser (it lists the PC's folders). Desktop-only things —
 database location, start with Windows, update check and "open in
-Explorer" — are not offered from the phone, and the Remote access settings
+Explorer" — are not offered from the phone, and the Phone access settings
 themselves can only be changed on the PC.
 
 How it is protected:
@@ -177,7 +177,7 @@ fileshuttle-server worker         # run as a paired worker (see "Workers on othe
 A second computer can run jobs for the hub: the hub keeps the database, history
 and web UI, the worker moves files on its own disks.
 
-1. **Make a code.** On the hub: Settings → Machines (*Machines & remote* in the desktop app) → *Pair a Machine* (also on the
+1. **Make a code.** On the hub: Settings → Machines → *Pair a machine* (also on the
    phone page), or `fileshuttle-server pair-code`. It shows `XXXX-XXXX`, valid 10
    minutes, usable once; five wrong tries void every open code. Only a hash is kept.
 2. **Pair.** On the other machine:
@@ -223,7 +223,7 @@ and web UI, the worker moves files on its own disks.
 6. **Seen and changed from the hub (protocol 3).** A worker reports its own settings
    (folders with their rights, the pause, a settings version) to the hub right after
    it connects and whenever they change; the hub keeps the last copy and shows it,
-   with when it was reported, under **Settings → Machines** (*Machines & remote* in the desktop app) for each machine. The
+   with when it was reported, under **Settings → Machines** for each machine. The
    page can ask a worker to *tighten*: remove a folder, make it read-only, turn
    deletes off, pause (and resume a pause the hub itself set). The worker sorts every
    request itself, from what it would do to its own settings, and applies a tightening
@@ -257,13 +257,13 @@ Settings (environment, then `worker.json` in the data folder; default
 #### The desktop app as a worker
 
 The desktop app can be the worker too, so a hub on a house server runs the jobs for your PC.
-**Settings → Machines & remote → Connect to a hub** (desktop only; a phone session cannot reach it):
+**Settings → Connect to a hub** (desktop only; a phone session cannot reach it):
 
 1. Make a code on the hub, then enter the hub's `https://` address and the code. The token is stored with
    Windows DPAPI (a `0600` file elsewhere) in the app's data folder, `hub-link`.
 2. **Allow folders** (one per line; the same rule as above: the hub cannot change the list, and an empty list refuses
-   everything). *Add the Folders My Mappings Use* fills it from this app's own mappings for you to review.
-3. **Bring this computer's jobs to the hub** (optional): *Send My Mappings and Jobs to the Hub* copies them to the hub
+   everything). *Add the folders my jobs use* fills it from this app's own jobs for you to review.
+3. **Bring this computer's jobs to the hub** (optional): *Send my jobs to the hub* copies them to the hub
    on this computer's account (they never run on the hub itself), with their schedules, filters, step order and
    the time each job last ran (so connecting does not make a job look overdue and "catch up" run it at once). Tick
    *leave the jobs switched off* to look them over on the hub first. It is all or nothing, nothing in this app is changed,

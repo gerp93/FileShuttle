@@ -3,6 +3,7 @@ import type { PendingApproval } from '../../shared/approvals';
 import type { WorkerInfo } from '../../shared/types';
 import { errorMessage } from '../utils/errors';
 import { createPasskey, inDesktopWindow, onRightAddress, passkeyErrorMessage, passkeysAvailable, signRequest } from '../utils/passkeys';
+import Icon from './Icon';
 
 /**
  * Approving a widening for one machine: the requests that wait (each worded by the machine itself), the passkeys that
@@ -10,16 +11,37 @@ import { createPasskey, inDesktopWindow, onRightAddress, passkeyErrorMessage, pa
  * browser's (Windows Hello on the PC, Face ID or a code on the iPhone); the machine checks the signature itself and
  * applies only the change it wrote down, so nothing on this page can approve anything by itself.
  */
-export default function Approvals({ machine, onChanged }: { machine: WorkerInfo; onChanged: () => Promise<unknown> | void }) {
-  const api = window.fileshuttleAPI.workers;
-  const settings = machine.settings;
-  const approvers = settings?.approvers ?? [];
-  const supported = machine.protocolVersion !== null && machine.protocolVersion >= 4;
-  const [pending, setPending] = useState<PendingApproval[]>([]);
+
+type Note = { text: string; ok: boolean } | null;
+
+export function approvalsSupported(machine: WorkerInfo): boolean {
+  return machine.protocolVersion !== null && machine.protocolVersion >= 4;
+}
+
+function useBusyRunner(onDone: () => Promise<unknown> | void) {
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
-  const [label, setLabel] = useState('');
-  const [log, setLog] = useState<string[] | null>(null);
+  const [note, setNote] = useState<Note>(null);
+  const run = async (work: () => Promise<Note | void>) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const result = await work();
+      if (result) setNote(result);
+    } catch (err) {
+      setNote({ text: passkeyErrorMessage(err) || errorMessage(err), ok: false });
+    } finally {
+      await onDone();
+      setBusy(false);
+    }
+  };
+  return { busy, note, run };
+}
+
+/** Requests that wait for a passkey, shown right on the machine's card. Renders nothing when none wait. */
+export function PendingApprovals({ machine, onChanged }: { machine: WorkerInfo; onChanged: () => Promise<unknown> | void }) {
+  const api = window.fileshuttleAPI.workers;
+  const supported = approvalsSupported(machine);
+  const [pending, setPending] = useState<PendingApproval[]>([]);
   const [now, setNow] = useState(Date.now());
 
   const load = useCallback(async () => {
@@ -40,22 +62,12 @@ export default function Approvals({ machine, onChanged }: { machine: WorkerInfo;
     return () => clearInterval(timer);
   }, [load]);
 
-  if (!supported) return null;
+  const { busy, note, run } = useBusyRunner(async () => {
+    await load();
+    await onChanged();
+  });
 
-  const run = async (work: () => Promise<{ text: string; ok: boolean } | void>) => {
-    setBusy(true);
-    setNote(null);
-    try {
-      const result = await work();
-      if (result) setNote(result);
-    } catch (err) {
-      setNote({ text: passkeyErrorMessage(err) || errorMessage(err), ok: false });
-    } finally {
-      await load();
-      await onChanged();
-      setBusy(false);
-    }
-  };
+  if (!supported || (pending.length === 0 && !note)) return null;
 
   const approve = (p: PendingApproval) =>
     run(async () => {
@@ -71,6 +83,60 @@ export default function Approvals({ machine, onChanged }: { machine: WorkerInfo;
       const outcome = await api.answerApproval(machine.id, { op: 'deny', id: p.id });
       return { text: outcome.message, ok: true };
     });
+
+  const secondsLeft = (p: PendingApproval) => Math.max(0, Math.round((new Date(p.expiresAt).getTime() - now) / 1000));
+  const onMachineHow =
+    machine.platform === 'win32'
+      ? 'choose "Approvals" in the FileShuttle tray menu on that computer'
+      : 'run "fileshuttle-server worker confirm <code>" on that computer';
+
+  return (
+    <div className="machine-block">
+      {pending.map((p) => {
+        const left = secondsLeft(p);
+        return (
+          <div key={p.id} className="approval-card">
+            <div className="approval-head">
+              <Icon name="alert" size={16} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="setting-label">Waiting for approval</div>
+                <div>{p.describe}</div>
+              </div>
+              <span className="badge subtle">{left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'expired'}</span>
+            </div>
+            <div className="button-row" style={{ marginTop: 10 }}>
+              {p.credentials.length > 0 && (
+                <button className="primary" disabled={busy || left === 0} onClick={() => void approve(p)}>
+                  Approve with passkey
+                </button>
+              )}
+              <button className="outline" disabled={busy} onClick={() => void deny(p)}>Deny</button>
+              {inDesktopWindow() && (
+                <button className="text" onClick={() => window.open(window.location.href)} title="Opens this page in your normal browser, where Windows Hello works for sure">
+                  Open in browser
+                </button>
+              )}
+            </div>
+            <p className="hint" style={{ margin: '8px 0 0' }}>
+              {p.credentials.length === 0 ? 'No passkey is registered for this machine yet. ' : ''}
+              Or approve on the machine itself: {onMachineHow} and give the code <code>{p.code}</code>.
+            </p>
+          </div>
+        );
+      })}
+      {note && <p className={note.ok ? 'hint' : 'error-text'}>{note.text}</p>}
+    </div>
+  );
+}
+
+/** The passkeys that may approve, adding one on this device, and the machine's recent log. Shown in a side panel. */
+export function PasskeyManager({ machine, onChanged }: { machine: WorkerInfo; onChanged: () => Promise<unknown> | void }) {
+  const api = window.fileshuttleAPI.workers;
+  const approvers = machine.settings?.approvers ?? [];
+  const [label, setLabel] = useState('');
+  const [log, setLog] = useState<string[] | null>(null);
+  const { busy, note, run } = useBusyRunner(onChanged);
+  const offline = !machine.online;
 
   const addPasskey = () =>
     run(async () => {
@@ -93,84 +159,65 @@ export default function Approvals({ machine, onChanged }: { machine: WorkerInfo;
 
   const showLog = () => run(async () => void setLog(await api.recentChanges(machine.id)));
 
-  const secondsLeft = (p: PendingApproval) => Math.max(0, Math.round((new Date(p.expiresAt).getTime() - now) / 1000));
-  const onMachineHow =
-    machine.platform === 'win32'
-      ? 'choose "Approvals" in the File Shuttle tray menu on that computer'
-      : 'run "fileshuttle-server worker confirm <code>" on that computer';
-
   return (
-    <div className="muted" style={{ margin: '8px 0' }}>
-      <div>
-        <strong>Approvals</strong>: giving a machine more access needs a passkey from one of your own devices (Windows Hello on the PC, Face ID or a code on the
-        iPhone). The machine checks it itself.
-      </div>
-
-      {pending.map((p) => (
-        <div key={p.id} style={{ border: '1px solid var(--border, #8884)', borderRadius: 6, padding: 8, margin: '6px 0' }}>
-          <div>
-            Waiting: <strong>{p.describe}</strong>
-          </div>
-          <div>
-            Code <code>{p.code}</code>, {secondsLeft(p) > 0 ? `${Math.floor(secondsLeft(p) / 60)}:${String(secondsLeft(p) % 60).padStart(2, '0')} left` : 'expired'}.
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '4px 0' }}>
-            {p.credentials.length > 0 ? (
-              <button disabled={busy || secondsLeft(p) === 0} onClick={() => void approve(p)}>
-                Approve With Passkey
-              </button>
-            ) : (
-              <span>No passkey is registered for this machine yet.</span>
-            )}
-            <button className="outline" disabled={busy} onClick={() => void deny(p)}>
-              Deny
-            </button>
-            {inDesktopWindow() && (
-              <button className="outline" onClick={() => window.open(window.location.href)} title="Opens this page in your normal browser, where Windows Hello works for sure">
-                Open In Browser
-              </button>
-            )}
-          </div>
-          <div>Or approve on the machine itself: {onMachineHow} and give the code above.</div>
+    <div>
+      <p className="hint" style={{ marginTop: 0 }}>
+        Giving {machine.name} more access (a new folder, writing, deleting) needs a passkey from one of your own devices:
+        Windows Hello on a PC, Face ID or a code on an iPhone. The machine checks it itself.
+      </p>
+      {offline && (
+        <div className="notice">
+          <Icon name="machine" size={16} />
+          <p>{machine.name} is offline. It has to be online to add or forget passkeys.</p>
         </div>
-      ))}
+      )}
 
-      <div style={{ margin: '6px 0' }}>
-        Passkeys that may approve:{' '}
+      <section className="form-section">
+        <h3>Passkeys that may approve</h3>
         {approvers.length === 0 ? (
-          <span>none yet. Add one below, then confirm it on the machine itself.</span>
+          <p className="hint" style={{ margin: 0 }}>None yet. Add one below, then confirm it on the machine itself.</p>
         ) : (
-          <ul style={{ listStyle: 'none', padding: 0, margin: '4px 0' }}>
+          <ul className="plain-list">
             {approvers.map((a) => (
-              <li key={a.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <strong>{a.label}</strong> <span>added {new Date(a.addedAt).toLocaleDateString()}</span>
+              <li key={a.id}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="setting-label">{a.label}</div>
+                  <div className="hint">Added {new Date(a.addedAt).toLocaleDateString()}</div>
+                </div>
                 {approvers.length > 1 ? (
-                  <button className="outline" disabled={busy || !machine.online} onClick={() => void forget(a.id)}>
-                    Forget
-                  </button>
+                  <button className="outline" disabled={busy || offline} onClick={() => void forget(a.id)}>Forget</button>
                 ) : (
-                  <span>(the last one is forgotten on the machine itself)</span>
+                  <span className="hint">The last one can only be forgotten on the machine</span>
                 )}
               </li>
             ))}
           </ul>
         )}
-      </div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Name this device, e.g. Office PC" maxLength={60} style={{ minWidth: 220 }} />
-        <button className="outline" disabled={busy || !machine.online} onClick={() => void addPasskey()}>
-          Add A Passkey On This Device
-        </button>
-        <button className="outline" disabled={busy || !machine.online} onClick={() => void showLog()}>
-          Show Recent Changes
-        </button>
-      </div>
-      {log && (
-        <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 220, overflow: 'auto', margin: '6px 0' }}>
-          {log.length === 0 ? 'Nothing yet.' : log.join('\n')}
-        </pre>
-      )}
-      {note && <div className={note.ok ? undefined : 'error-text'}>{note.text}</div>}
+      </section>
+
+      <section className="form-section">
+        <h3>Add a passkey on this device</h3>
+        <div className="field-row">
+          <label className="field grow">
+            Name this device
+            <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Office PC" maxLength={60} />
+          </label>
+          <button className="primary" disabled={busy || offline} onClick={() => void addPasskey()}>Add passkey</button>
+        </div>
+      </section>
+
+      <section className="form-section">
+        <h3>Recent changes</h3>
+        {log === null ? (
+          <button className="outline" disabled={busy || offline} onClick={() => void showLog()}>Show the machine&apos;s log</button>
+        ) : log.length === 0 ? (
+          <p className="hint" style={{ margin: 0 }}>Nothing yet.</p>
+        ) : (
+          <pre className="mono-box log-box">{log.join('\n')}</pre>
+        )}
+      </section>
+
+      {note && <p className={note.ok ? 'hint' : 'error-text'}>{note.text}</p>}
     </div>
   );
 }

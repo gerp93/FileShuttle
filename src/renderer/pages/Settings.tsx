@@ -17,7 +17,7 @@ import HubLinkSection from '../components/HubLinkSection';
 import Icon from '../components/Icon';
 import { Snackbar, Switch } from '../components/ui';
 
-type Tab = 'general' | 'files' | 'history' | 'machines' | 'about';
+type Tab = 'general' | 'files' | 'history' | 'machines' | 'phone' | 'hub' | 'about';
 
 export default function Settings() {
   // On the phone the PC-only parts (start-up, database file, updates, remote access itself) are hidden.
@@ -147,11 +147,16 @@ export default function Settings() {
     ['general', 'General'],
     ['files', 'Files & safety'],
     ['history', 'History'],
-    ['machines', web ? 'Machines' : 'Machines & remote'],
+    ['machines', 'Machines'],
+    ...(web ? [] : ([['phone', 'Phone access'], ['hub', 'Connect to a hub']] as Array<[Tab, string]>)),
     ['about', web ? 'About' : 'Data & updates'],
   ];
   const requested = searchParams.get('tab') as Tab | null;
   const tab: Tab = requested && tabs.some(([k]) => k === requested) ? requested : 'general';
+  // On a phone the tabs scroll sideways: bring the open one into view when it changes.
+  useEffect(() => {
+    document.querySelector('.settings-nav [aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [tab]);
   const selectTab = (next: Tab) => setSearchParams(next === 'general' ? {} : { tab: next }, { replace: true });
 
   return (
@@ -161,7 +166,13 @@ export default function Settings() {
       <div className="settings-layout">
         <nav className="settings-nav" role="tablist" aria-label="Settings sections">
           {tabs.map(([key, text]) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => selectTab(key)}>
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => selectTab(key)}
+            >
               {text}
             </button>
           ))}
@@ -272,21 +283,21 @@ export default function Settings() {
           )}
 
           {tab === 'machines' && (
-            <>
-              {!web && (
-                <>
-                  <section className="panel">
-                    <RemoteAccessSection />
-                  </section>
-                  <section className="panel">
-                    <HubLinkSection />
-                  </section>
-                </>
-              )}
-              <section className="panel">
-                <MachinesSection />
-              </section>
-            </>
+            <section className="panel">
+              <MachinesSection />
+            </section>
+          )}
+
+          {tab === 'phone' && !web && (
+            <section className="panel">
+              <RemoteAccessSection />
+            </section>
+          )}
+
+          {tab === 'hub' && !web && (
+            <section className="panel">
+              <HubLinkSection />
+            </section>
           )}
 
           {tab === 'about' && (

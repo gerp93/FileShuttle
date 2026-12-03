@@ -10,6 +10,7 @@
   --gap: 12px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 6px 20px rgba(0, 0, 0, 0.14);
   --shadow-lg: 0 10px 40px rgba(0, 0, 0, 0.35);
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
   --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Consolas, Menlo, monospace;
   --nav-w: 84px;
   --tabbar-h: 64px;
@@ -1518,7 +1519,7 @@ input.switch:disabled {
 .file-row .reason {
   margin-top: 2px;
   color: var(--color-text-muted);
-  font-family: inherit;
+  font-family: var(--sans);
 }
 
 .file-row .reason.error {
@@ -1664,7 +1665,15 @@ input.switch:disabled {
 }
 
 .preview-step-title {
-  margin: 0 0 4px;
+  margin: 4px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview-headline {
+  margin: 4px 0 8px;
+  font-weight: 600;
 }
 
 .preview-step .run-detail {
@@ -1819,6 +1828,235 @@ input.switch:disabled {
   align-items: flex-end;
   flex-wrap: wrap;
   margin-bottom: 12px;
+}
+
+/* ---------------------------------------------------------------- Machines, approvals, phone access, hub */
+
+.panel .section-head h2 {
+  font-size: 16px;
+}
+
+.setting-group {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border);
+}
+
+.setting-group.setting-row {
+  padding-bottom: 0;
+}
+
+.steps-hint {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.steps-hint li + li {
+  margin-top: 4px;
+}
+
+.pair-box {
+  border: 1px solid var(--color-accent-blue);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+
+.pair-code-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pair-code {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.badge.expired {
+  color: var(--color-accent-red);
+  border-color: var(--color-accent-red);
+}
+
+.machine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.machine-card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  padding: 14px 16px;
+}
+
+.machine-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.machine-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.machine-title strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.presence-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--color-text-muted);
+  opacity: 0.6;
+}
+
+.presence-dot.on {
+  background: #43a047;
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(67, 160, 71, 0.25);
+}
+
+.machine-block {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.machine-run-state {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.approval-card {
+  border: 1px solid var(--color-accent-blue);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  background: var(--color-surface);
+}
+
+.approval-card + .approval-card {
+  margin-top: 8px;
+}
+
+.approval-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.approval-head .icon {
+  margin-top: 2px;
+  color: var(--color-accent-blue);
+}
+
+.folder-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+}
+
+.folder-rules li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 6px 6px 12px;
+}
+
+.folder-rules li + li {
+  border-top: 1px solid var(--color-border);
+}
+
+.folder-rule-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.folder-rules select {
+  width: 100%;
+}
+
+.folder-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius);
+}
+
+.folder-add .grow {
+  flex: 1 1 260px;
+}
+
+.machine-foot {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+.machine-foot button.text {
+  padding-left: 0;
+}
+
+.plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.plain-list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.plain-list li + li {
+  border-top: 1px solid var(--color-border);
+}
+
+.log-box {
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.hub-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+}
+
+textarea {
+  font: inherit;
+  width: 100%;
+  resize: vertical;
 }
 
 /* ---------------------------------------------------------------- Narrower desktop windows */
@@ -2199,6 +2437,57 @@ input.switch:disabled {
 
   .remote-form label.field {
     flex: 1 1 100%;
+  }
+
+  .folder-rules li {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'path remove' 'access access';
+    padding: 10px 6px 10px 12px;
+  }
+
+  .folder-rules .folder-rule-path { grid-area: path; }
+  .folder-rules select { grid-area: access; }
+  .folder-rules .icon-button { grid-area: remove; }
+
+  .folder-add > * {
+    flex: 1 1 100%;
+  }
+
+  .folder-add .button-row > button {
+    flex: 1;
+  }
+
+  .machine-run-state {
+    flex-wrap: wrap;
+  }
+
+  .machine-run-state > button {
+    flex: 1 1 100%;
+  }
+
+  .pair-code {
+    font-size: 22px;
+  }
+
+  .plain-list li {
+    flex-wrap: wrap;
+  }
+
+  .settings-layout .panel {
+    padding: 14px 12px;
+  }
+
+  .machine-card {
+    padding: 12px;
+  }
+
+  .file-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+
+  .file-row .outcome {
+    justify-self: start;
   }
 
   .hub-banner {
