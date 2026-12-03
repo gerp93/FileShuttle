@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { HubLinkState } from '../../shared/types';
 import { errorMessage } from '../utils/errors';
+import Icon from './Icon';
+import { Switch } from './ui';
 
 const REFRESH_MS = 5000;
 
@@ -56,44 +58,54 @@ export default function HubLinkSection() {
   if (!state) {
     return (
       <>
-        <h2 style={{ fontSize: 16 }}>Connect to a hub</h2>
+        <h2>Connect to a hub</h2>
         {problem ? <p className="error-text">{problem}</p> : <p className="muted">Loading…</p>}
       </>
     );
   }
 
+  const savedFolders = state.allowedFolders.length;
+
   return (
     <>
-      <h2 style={{ fontSize: 16 }}>Connect to a hub</h2>
       {!state.paired ? (
         <>
-          <p className="muted">
-            Let a FileShuttle hub on another computer (for example your house server) manage this computer&apos;s jobs. The hub
-            keeps the mappings, jobs, schedules and history; this computer runs them against its own folders, and only the folders
-            you allow. While connected, this app&apos;s own jobs are paused (nothing is deleted). On the hub, make a pairing code
-            (Settings → Machines → Pair a Machine, or <code>fileshuttle-server pair-code</code>), then enter its https address (with its port, as Tailscale Serve shows it) and
-            the code here.
+          <h2>Connect to a hub</h2>
+          <p className="hint" style={{ margin: '0 0 14px' }}>
+            Let a FileShuttle hub on another computer (for example a house server) manage this computer&apos;s jobs. The hub
+            keeps the jobs, schedules and history; this computer runs them against its own folders, and only the folders
+            you allow. While connected, this app&apos;s own jobs are paused (nothing is deleted).
           </p>
-          <div className="remote-form">
-            <label className="field">
-              Hub address (https)
+          <ol className="steps-hint">
+            <li>
+              On the hub, open Settings → Machines → <strong>Pair a machine</strong> (or run{' '}
+              <code>fileshuttle-server pair-code</code>).
+            </li>
+            <li>Enter the hub&apos;s https address (with its port, as Tailscale Serve shows it) and the code below.</li>
+          </ol>
+          <div className="form-grid" style={{ marginTop: 12 }}>
+            <label className="field" style={{ gridColumn: '1 / -1' }}>
+              Hub address
               <input
                 value={hubUrl}
                 placeholder="https://holocron.example.ts.net:8765"
                 spellCheck={false}
+                inputMode="url"
                 onChange={(e) => setHubUrl(e.target.value)}
               />
             </label>
             <label className="field">
               Pairing code
-              <input value={code} autoComplete="off" spellCheck={false} onChange={(e) => setCode(e.target.value)} />
+              <input value={code} autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX" onChange={(e) => setCode(e.target.value)} />
             </label>
             <label className="field">
               Name on the hub (optional)
-              <input value={name} placeholder="this computer's name" onChange={(e) => setName(e.target.value)} />
+              <input value={name} placeholder="This computer's name" onChange={(e) => setName(e.target.value)} />
             </label>
+          </div>
+          <div className="button-row" style={{ marginTop: 14 }}>
             <button
-              className="outline"
+              className="primary"
               disabled={busy || !hubUrl.trim() || !code.trim()}
               onClick={() =>
                 void run(
@@ -107,113 +119,136 @@ export default function HubLinkSection() {
                 })
               }
             >
-              Connect
+              {busy ? 'Connecting…' : 'Connect'}
             </button>
           </div>
         </>
       ) : (
         <>
-          <p className="muted">
-            Connected to <strong>{state.hubUrl}</strong> as <strong>{state.name}</strong>:{' '}
-            {state.online ? 'online' : 'offline (it keeps running its schedule and reports when the hub is back)'}
-            {state.queuedReports > 0
-              ? `; ${state.queuedReports} finished run report${state.queuedReports === 1 ? '' : 's'} waiting to be delivered`
-              : ''}
-            . This computer runs the hub&apos;s jobs; the jobs (and their mappings) under Jobs in this window are this
-            app&apos;s own and are paused.
+          <div className="section-head">
+            <h2 style={{ flex: 1, margin: 0 }}>Connected to a hub</h2>
+            <button className="outline" onClick={() => void api.openHub()}>Open the hub</button>
+          </div>
+          <div className="hub-status">
+            <span className={`presence-dot${state.online ? ' on' : ''}`} aria-hidden="true" />
+            <div style={{ minWidth: 0 }}>
+              <div className="setting-label" style={{ overflowWrap: 'anywhere' }}>{state.hubUrl}</div>
+              <div className="hint">
+                As <strong>{state.name}</strong> · {state.online ? 'online' : 'offline — keeps running its schedule and reports when the hub is back'}
+                {state.queuedReports > 0 ? ` · ${state.queuedReports} run report${state.queuedReports === 1 ? '' : 's'} waiting to be delivered` : ''}
+              </div>
+            </div>
+          </div>
+          <p className="hint" style={{ margin: '10px 0 0' }}>
+            This computer runs the hub&apos;s jobs. The jobs under Jobs in this window are this app&apos;s own and are paused.
           </p>
-          {state.problem && <p className="error-text">{state.problem}</p>}
+          {state.problem && (
+            <div className="notice warn" style={{ marginTop: 12 }}>
+              <Icon name="alert" size={16} />
+              <p>{state.problem}</p>
+            </div>
+          )}
 
-          <label className="field" style={{ marginBottom: 8, maxWidth: 560 }}>
-            Folders the hub may use on this computer (one per line; each includes everything inside it)
-            <textarea
-              rows={5}
-              value={folders}
-              spellCheck={false}
-              placeholder="C:\Users\you\Downloads"
-              onChange={(e) => {
-                setFolders(e.target.value);
-                setFoldersDirty(true);
-              }}
-              style={{ font: 'inherit' }}
+          <div className="setting-group">
+            <label className="field">
+              Folders the hub may use here <span className="muted" style={{ fontWeight: 400 }}>({savedFolders} saved)</span>
+              <textarea
+                rows={5}
+                value={folders}
+                spellCheck={false}
+                placeholder={'C:\\Users\\you\\Downloads\nOne folder per line'}
+                onChange={(e) => {
+                  setFolders(e.target.value);
+                  setFoldersDirty(true);
+                }}
+              />
+            </label>
+            <p className="hint" style={{ margin: '6px 0 10px' }}>
+              Each folder includes everything inside it. The hub can&apos;t change this list; a job that uses any other folder
+              is refused here, and an empty list refuses everything.
+            </p>
+            <div className="button-row">
+              <button
+                className="primary"
+                disabled={busy || !foldersDirty}
+                onClick={() =>
+                  void run(() => api.setAllowedFolders(folderList()), () => 'Allowed folders saved.').then(
+                    (next) => next && adopt(next)
+                  )
+                }
+              >
+                Save folders
+              </button>
+              <button
+                className="outline"
+                disabled={busy}
+                title="Adds the folders this app's own jobs use, for you to review before saving"
+                onClick={() =>
+                  void api.suggestFolders().then(
+                    (found) => {
+                      setFolders([...new Set([...folderList(), ...found])].join('\n'));
+                      setFoldersDirty(true);
+                      setMessage(
+                        `${found.length} folder${found.length === 1 ? '' : 's'} from this app's own jobs added to the list. Review it, then Save.`
+                      );
+                    },
+                    (err) => setProblem(errorMessage(err))
+                  )
+                }
+              >
+                Add the folders my jobs use
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-group">
+            <div className="setting-label">Bring this computer&apos;s jobs to the hub</div>
+            <p className="hint" style={{ margin: '2px 0 12px' }}>
+              Copies this app&apos;s jobs and their steps to the hub, on this computer&apos;s account there (they never run on
+              the hub itself). Nothing here is changed. The hub refuses it if this computer already has jobs there. Run
+              history stays in this app.
+            </p>
+            <Switch
+              checked={switchOff}
+              onChange={setSwitchOff}
+              label="Leave the jobs switched off on the hub"
+              hint="So you can look them over there first."
             />
-          </label>
-          <p className="muted">
-            The hub cannot change this list. A job that uses any other folder is refused here. An empty list refuses everything.
-          </p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
             <button
               className="outline"
+              style={{ marginTop: 12 }}
               disabled={busy}
               onClick={() =>
-                void api.suggestFolders().then(
-                  (found) => {
-                    setFolders([...new Set([...folderList(), ...found])].join('\n'));
-                    setFoldersDirty(true);
-                    setMessage(
-                      `${found.length} folder${found.length === 1 ? '' : 's'} from this app's own mappings added to the list. Review it, then Save.`
-                    );
-                  },
-                  (err) => setProblem(errorMessage(err))
+                void run(
+                  () => api.sendDefinitions(switchOff),
+                  (r) => `Sent ${r.jobs} job${r.jobs === 1 ? '' : 's'} (${r.mappings} step${r.mappings === 1 ? '' : 's'}) to the hub.`
                 )
               }
             >
-              Add the Folders My Mappings Use
-            </button>
-            <button
-              className="outline"
-              disabled={busy || !foldersDirty}
-              onClick={() =>
-                void run(() => api.setAllowedFolders(folderList()), () => 'Allowed folders saved.').then(
-                  (next) => next && adopt(next)
-                )
-              }
-            >
-              Save Allowed Folders
+              Send my jobs to the hub
             </button>
           </div>
 
-          <h3 style={{ fontSize: 14 }}>Bring this computer&apos;s jobs to the hub</h3>
-          <p className="muted">
-            Copies this app&apos;s mappings and jobs to the hub, on this computer&apos;s account there (they never run on the hub
-            itself). Nothing here is changed or deleted. The hub refuses it if this computer already has mappings or jobs there.
-            Run history stays in this app.
-          </p>
-          <div className="switch-row" style={{ marginBottom: 8 }}>
-            <input type="checkbox" id="hub-switch-off" checked={switchOff} onChange={(e) => setSwitchOff(e.target.checked)} />
-            <label htmlFor="hub-switch-off">Leave the jobs switched off on the hub, so I can look them over first</label>
-          </div>
-          <button
-            className="outline"
-            disabled={busy}
-            onClick={() =>
-              void run(
-                () => api.sendDefinitions(switchOff),
-                (r) =>
-                  `Sent ${r.mappings} mapping${r.mappings === 1 ? '' : 's'} and ${r.jobs} job${r.jobs === 1 ? '' : 's'} to the hub.`
-              )
-            }
-          >
-            Send My Mappings and Jobs to the Hub
-          </button>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
-            <button className="outline" onClick={() => void api.openHub()}>Open the Hub</button>
-            <button className="outline" disabled={busy} onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
+          <div className="setting-group setting-row" style={{ borderTop: '1px solid var(--color-border)' }}>
+            <div>
+              <div className="setting-label">Disconnect</div>
+              <div className="hint">Stop working for the hub and run this app&apos;s own jobs again.</div>
+            </div>
+            <button className="outline danger" disabled={busy} onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
           </div>
         </>
       )}
 
-      {message && <p className="muted">{message}</p>}
+      {message && <p className="hint" role="status">{message}</p>}
       {problem && <p className="error-text">{problem}</p>}
 
       {confirmDisconnect && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Disconnect from the hub?</h3>
             <p>
               This computer stops working for the hub and goes back to running its own jobs in this app. The hub keeps this
-              computer&apos;s mappings, jobs and history (remove it there under Machines when you are done with it).
+              computer&apos;s jobs and history (remove it there under Machines when you are done with it).
               {state.queuedReports > 0
                 ? ` ${state.queuedReports} finished run report${state.queuedReports === 1 ? '' : 's'} that have not reached the hub yet will be lost.`
                 : ''}
@@ -224,7 +259,7 @@ export default function HubLinkSection() {
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmDisconnect(false)}>Cancel</button>
               <button
-                className="primary"
+                className="primary danger-fill"
                 onClick={() => {
                   setConfirmDisconnect(false);
                   void run(() => api.disconnect(), () => 'Disconnected. This app runs its own jobs again.').then(

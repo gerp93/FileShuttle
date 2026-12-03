@@ -1,16 +1,23 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { PairCodeInfo, WorkerInfo } from '../../shared/types';
 import { errorMessage } from '../utils/errors';
 import { isWebMode } from '../utils/platform';
+import Icon from './Icon';
 import MachineSettings from './MachineSettings';
+import { OverflowMenu } from './ui';
 
 const REFRESH_MS = 10_000;
 
-function lastSeenText(worker: WorkerInfo): string {
-  if (worker.kind === 'local') return 'this computer';
-  if (worker.online) return 'online';
-  if (!worker.lastSeenAt) return 'offline, never connected';
-  return `offline, last seen ${new Date(worker.lastSeenAt).toLocaleString()}`;
+function platformName(platform: string | null): string | null {
+  if (!platform) return null;
+  return { win32: 'Windows', linux: 'Linux', darwin: 'macOS' }[platform] ?? platform;
+}
+
+function presence(worker: WorkerInfo): { text: string; online: boolean } {
+  if (worker.kind === 'local') return { text: 'This computer', online: true };
+  if (worker.online) return { text: 'Online', online: true };
+  if (!worker.lastSeenAt) return { text: 'Offline · never connected', online: false };
+  return { text: `Offline · last seen ${new Date(worker.lastSeenAt).toLocaleString()}`, online: false };
 }
 
 function countdown(expiresAt: string, now: number): string {
@@ -69,9 +76,7 @@ export default function MachinesSection() {
 
   // The page's own address is the hub's address when it is open in a browser; on the PC it is not known here.
   const hubUrl = web ? window.location.origin : 'https://<hub address>';
-  const command = pairing
-    ? `fileshuttle-server worker pair --hub ${hubUrl} --code ${pairing.code}`
-    : '';
+  const command = pairing ? `fileshuttle-server worker pair --hub ${hubUrl} --code ${pairing.code}` : '';
   const expired = pairing ? new Date(pairing.expiresAt).getTime() <= now : false;
 
   const copy = async () => {
@@ -85,71 +90,92 @@ export default function MachinesSection() {
 
   return (
     <>
-      <h2 style={{ fontSize: 16 }}>Machines</h2>
-      <p className="muted">
-        Computers that move files for you. Each one only touches the folders it was set up to allow. Pair another
-        computer to run jobs there; this one keeps its own jobs.
+      <div className="section-head">
+        <h2 style={{ flex: 1, margin: 0 }}>Machines</h2>
+        <button className="outline" onClick={() => void makeCode()}>
+          <Icon name="plus" size={16} />
+          Pair a machine
+        </button>
+      </div>
+      <p className="hint" style={{ margin: '0 0 14px' }}>
+        Computers that move files for you. Each one only touches the folders it allows. Pair another computer to run jobs
+        there; this one keeps its own jobs.
       </p>
 
-      {machines?.map((m) => (
-        <Fragment key={m.id}>
-        <div className="remote-form">
-          <span>
-            {m.name}{' '}
-            <span className="muted">
-              {m.platform ? `${m.platform}, ` : ''}
-              {m.appVersion ? `version ${m.appVersion}, ` : ''}
-              {lastSeenText(m)}
-              {m.queuedRunCount > 0 ? `, ${m.queuedRunCount} run${m.queuedRunCount === 1 ? '' : 's'} waiting` : ''}
-            </span>
-            {m.versionNotice && <span className="error-text" style={{ display: 'block' }}>{m.versionNotice}</span>}
-          </span>
-          {m.kind === 'remote' && (
-            <button className="outline" onClick={() => setConfirmRemove(m)}>Remove</button>
-          )}
-        </div>
-        {m.kind === 'remote' && <MachineSettings machine={m} onChanged={reload} />}
-        </Fragment>
-      ))}
-
-      <button className="outline" onClick={() => void makeCode()}>Pair a Machine</button>
-
       {pairing && (
-        <div className="muted" style={{ marginTop: 8 }}>
-          <p>
-            Pairing code: <strong style={{ fontSize: 18, letterSpacing: 2 }}>{pairing.code}</strong>{' '}
-            ({countdown(pairing.expiresAt, now)}, works once)
-          </p>
-          <p>On the other computer, run:</p>
-          <p>
-            <code style={{ wordBreak: 'break-all' }}>{command}</code>
-          </p>
+        <div className="pair-box">
+          <div className="pair-code-row">
+            <div>
+              <div className="muted">Pairing code · works once</div>
+              <div className="pair-code">{pairing.code}</div>
+            </div>
+            <span className={`badge subtle${expired ? ' expired' : ''}`}>{countdown(pairing.expiresAt, now)}</span>
+          </div>
+          <p className="hint" style={{ margin: '10px 0 6px' }}>On the other computer, run:</p>
+          <p className="mono-box">{command}</p>
           {!web && (
-            <p>
+            <p className="hint" style={{ margin: '0 0 10px' }}>
               Replace <code>&lt;hub address&gt;</code> with the https address this computer is reachable at.
             </p>
           )}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button className="outline" disabled={expired} onClick={() => void copy()}>
-              {copied ? 'Copied' : 'Copy Command'}
+          <div className="button-row">
+            <button className="primary" disabled={expired} onClick={() => void copy()}>
+              <Icon name="copy" size={16} />
+              {copied ? 'Copied' : 'Copy command'}
             </button>
-            <button className="outline" onClick={() => void makeCode()}>New Code</button>
+            <button className="outline" onClick={() => void makeCode()}>New code</button>
+            <button className="text" onClick={() => setPairing(null)}>Done</button>
           </div>
         </div>
       )}
+
       {problem && <p className="error-text">{problem}</p>}
+
+      <div className="machine-list">
+        {machines?.map((m) => {
+          const p = presence(m);
+          const meta = [platformName(m.platform), m.appVersion ? `v${m.appVersion}` : null].filter(Boolean).join(' · ');
+          return (
+            <article key={m.id} className="machine-card">
+              <header className="machine-head">
+                <span className={`presence-dot${p.online ? ' on' : ''}`} aria-hidden="true" />
+                <div className="machine-title">
+                  <strong>{m.name}</strong>
+                  <div className="muted">
+                    {p.text}
+                    {meta ? ` · ${meta}` : ''}
+                    {m.queuedRunCount > 0 ? ` · ${m.queuedRunCount} run${m.queuedRunCount === 1 ? '' : 's'} waiting` : ''}
+                  </div>
+                </div>
+                {m.kind === 'remote' && (
+                  <OverflowMenu
+                    label={`More actions for ${m.name}`}
+                    items={[{ label: 'Remove machine', icon: 'trash', danger: true, onSelect: () => setConfirmRemove(m) }]}
+                  />
+                )}
+              </header>
+              {m.versionNotice && (
+                <div className="notice warn" style={{ margin: '12px 0 0' }}>
+                  <Icon name="alert" size={16} />
+                  <p>{m.versionNotice}</p>
+                </div>
+              )}
+              {m.kind === 'remote' && <MachineSettings machine={m} onChanged={reload} />}
+            </article>
+          );
+        })}
+      </div>
 
       {confirmRemove && (
         <div className="dialog-overlay">
-          <div className="dialog">
+          <div className="dialog" role="dialog" aria-modal="true">
             <h3>Remove {confirmRemove.name}?</h3>
             <p>
-              It stops being able to connect, and its token is deleted. Its run history stays. To use it again, pair it
-              again.
+              It can no longer connect, and its token is deleted. Its run history stays. To use it again, pair it again.
             </p>
             <div className="dialog-actions">
               <button className="outline" onClick={() => setConfirmRemove(null)}>Cancel</button>
-              <button className="primary" onClick={() => void remove(confirmRemove)}>Remove</button>
+              <button className="primary danger-fill" onClick={() => void remove(confirmRemove)}>Remove machine</button>
             </div>
           </div>
         </div>
