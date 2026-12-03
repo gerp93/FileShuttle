@@ -477,6 +477,35 @@ describe('worker endpoints', () => {
     expect((await request('GET', '/api/workers/pair')).status).toBe(405);
   });
 
+  it('tells a paired worker the hub version, never a browser, and nothing without credentials', async () => {
+    const asked: string[][] = [];
+    await start({
+      workers: {
+        ...workers(),
+        hubInfo: (id: string, token: string) => {
+          asked.push([id, token]);
+          return token === 'good' ? { status: 200, body: { ok: true, version: '9.9.9' } } : { status: 401, body: { ok: false, error: 'no' } };
+        },
+      },
+    });
+    const ask = (headers: http.OutgoingHttpHeaders) => request('POST', '/api/workers/hub-info', { headers });
+    const ok = await ask({ Authorization: 'Bearer good', 'X-Worker-Id': 'w1' });
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body)).toEqual({ ok: true, version: '9.9.9' });
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(asked).toEqual([['w1', 'good']]);
+    expect((await ask({})).status).toBe(401);
+    expect((await ask({ Authorization: 'Bearer bad', 'X-Worker-Id': 'w1' })).status).toBe(401);
+    expect((await ask({ Authorization: 'Bearer good', 'X-Worker-Id': 'w1', Origin: 'https://evil.example' })).status).toBe(403);
+    expect(asked).toHaveLength(2);
+  });
+
+  it('has no hub-info route unless the hub offers it', async () => {
+    await start({ workers: workers() });
+    const res = await request('POST', '/api/workers/hub-info', { headers: { Authorization: 'Bearer good', 'X-Worker-Id': 'w1' } });
+    expect(res.status).toBe(404);
+  });
+
   it('is not there at all without worker support', async () => {
     await start();
     expect((await plain({ code: 'GOOD' })).status).toBe(404);

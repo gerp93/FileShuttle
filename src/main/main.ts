@@ -31,6 +31,7 @@ import { InProcessSystem, startInProcessWorker } from './worker/inProcess';
 import { runSettings } from './settings/appSettings';
 import { getLocalWorkerId } from './database/workers';
 import { HubLink } from './worker/hubLink';
+import { WorkerUpdater } from './worker/workerUpdate';
 import { hubAddress, staysInWindow, trayStatus, unreachablePage } from './hubWindow';
 import { readPause, saveAllowedFolders, setPause } from './worker/workerConfig';
 import { isHeadless, parsePairArgs, type PairArgs } from './pairArgs';
@@ -494,8 +495,44 @@ function createTray(): void {
   tray.on('click', () => showWindow());
 }
 
+/** How often a paired Windows worker asks its hub which version it runs. */
+const WORKER_UPDATE_CHECK_MS = 15 * 60 * 1000;
+
+/**
+ * A Windows worker paired with a hub keeps itself on the hub's version (src/main/worker/workerUpdate.ts): newer hub,
+ * download that release's installer, check its published checksum, run it silently and restart. Returns true when
+ * this computer is paired, so the generic updater below (which takes whatever is latest) stays out of the way.
+ */
+function setupWorkerSelfUpdate(): boolean {
+  if (!app.isPackaged || process.platform !== 'win32') return false;
+  // Always set up (a computer paired later is covered without a restart); a computer with no hub gets no hub version, so nothing happens.
+  const updater = new WorkerUpdater({
+    currentVersion: app.getVersion(),
+    updatesDir: path.join(getUserDataDir(), 'updates'),
+    getHubVersion: () => hubLink!.fetchHubVersion(),
+    isBusy: () => hubLink?.isBusy() ?? false,
+    launchInstaller: (installer, args) => {
+      spawn(installer, args, { detached: true, stdio: 'ignore' }).unref();
+    },
+    quit: () => {
+      isQuitting = true;
+      app.quit();
+    },
+    log: (message) => logStartupStep(message),
+  });
+  updater.recordStartup();
+  const check = (): void => {
+    updater.check().catch((err) => logStartupStep(`update: check failed: ${err instanceof Error ? err.message : String(err)}`));
+  };
+  // A little after start, so the worker has connected first; then on a timer for as long as the app runs.
+  setTimeout(check, 2 * 60 * 1000).unref();
+  setInterval(check, WORKER_UPDATE_CHECK_MS).unref();
+  return hubLink?.isPaired() ?? false;
+}
+
 function setupAutoUpdater(): void {
   if (!app.isPackaged) return;
+  if (setupWorkerSelfUpdate()) return;
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;

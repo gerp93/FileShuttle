@@ -54,6 +54,11 @@ export class RunExecutor {
 
   constructor(private deps: ExecutorDeps) {}
 
+  /** True while any job is queued or running. */
+  isBusy(): boolean {
+    return this.activeJobs.size > 0;
+  }
+
   isJobActive(jobId: number): boolean {
     return this.activeJobs.has(jobId);
   }

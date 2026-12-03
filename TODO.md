@@ -26,6 +26,13 @@ and this repo's `REPO_SCOPE.md` entry for that). Just what's not built yet.
   removed again: the KVG MCP gateway reaches the normal HTTP API instead). Not checked yet: the .deb built and installed by the real
   workflow, Node SEA's `process.argv` handling, and a real tailnet.
 
+- Worker self-update, next steps (a paired Windows worker now follows the hub's version, see README). Still to do:
+  keep the previous installer so a new version that will not start can be rolled back automatically; update the
+  Linux `fileshuttle-server` worker the same way (today it needs the .deb); publish a SHA-256 beside the installer
+  (the release only has electron-builder's SHA-512 in `latest.yml`); try it for real over a real tailnet (the install
+  step runs the NSIS installer with `--updated /S --force-run` as electron-updater does, but was not run here against a
+  per-machine install).
+
 - Windows Task Scheduler integration so scheduled jobs can run even
   when the app itself isn't open. Schedules and watchers only fire while the
   app process is running; "catch up" covers gaps but not a closed app that

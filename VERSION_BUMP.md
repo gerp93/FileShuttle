@@ -11,3 +11,5 @@ commit shows a real diff instead of nothing.
 - 2026-08-19 â€” force a rebuild to pick up gerp93/KVG_Standards#11 (release-flet.yml
   now passes `--yes --no-rich-output` to `flet build`; the v0.0.1 release built
   before that fix landed and shipped with no platform binaries attached)
+- 2026-12-03 — Windows workers update themselves to the hub's version (hub-info route + worker updater); the
+  patch bump Auto Release does on merge is the release (no manual bump needed).
