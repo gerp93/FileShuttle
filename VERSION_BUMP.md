@@ -13,3 +13,6 @@ commit shows a real diff instead of nothing.
   before that fix landed and shipped with no platform binaries attached)
 - 2026-12-03 — Windows workers update themselves to the hub's version (hub-info route + worker updater); the
   patch bump Auto Release does on merge is the release (no manual bump needed).
+- 2026-12-03 â€” rebuild: release v0.0.56 was created twice by the release job (two release
+  objects for one tag, Windows installer on the one the tag URL does not serve), so
+  its notes, .deb and Holocron deploy never ran; nothing in the code changed.
